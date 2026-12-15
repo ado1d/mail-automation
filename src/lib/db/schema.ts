@@ -120,6 +120,7 @@ export const messages = sqliteTable(
         "failed",
         "blocked",
         "draft",
+        "discarded",
       ],
     })
       .notNull()
@@ -131,9 +132,12 @@ export const messages = sqliteTable(
     /** The prompt that produced this draft, kept for the logs page. */
     prompt: text("prompt"),
     aiModel: text("ai_model"),
-    costCents: integer("cost_cents").notNull().default(0),
+    /** What the generation cost, in micro-dollars (see `lib/ai/cost.ts`). */
+    costMicros: integer("cost_micros").notNull().default(0),
     gmailMessageId: text("gmail_message_id"),
     gmailThreadId: text("gmail_thread_id"),
+    /** Set when the message was pushed into the Gmail Drafts folder. */
+    gmailDraftId: text("gmail_draft_id"),
     idempotencyKey: text("idempotency_key").notNull(),
     /** Policy reason code when status is `blocked` or `draft`. */
     blockReason: text("block_reason"),
@@ -195,8 +199,102 @@ export const jobs = sqliteTable(
   (table) => [index("jobs_status_run_at_idx").on(table.status, table.runAt)],
 );
 
-export type Account = typeof accounts.$inferSelect;
-export type NewAccount = typeof accounts.$inferInsert;
+/**
+ * A message held for review. The message row itself carries the content; this
+ * table records why it was held and the token an approval must present.
+ */
+export const drafts = sqliteTable(
+  "drafts",
+  {
+    id: text("id").primaryKey(),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    reasonBlocked: text("reason_blocked"),
+    reviewToken: text("review_token"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(now),
+  },
+  (table) => [index("drafts_created_idx").on(table.createdAt)],
+);
+
+/** A scheduled sequence of emails. */
+export const campaigns = sqliteTable(
+  "campaigns",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    status: text("status", { enum: ["active", "paused", "done"] })
+      .notNull()
+      .default("active"),
+    /** Optional cron expression for when the campaign starts. */
+    scheduleCron: text("schedule_cron"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(now),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(now),
+  },
+  (table) => [uniqueIndex("campaigns_name_idx").on(table.name)],
+);
+
+/** One step of a campaign. `delayHours` is the wait before this step fires. */
+export const campaignSteps = sqliteTable(
+  "campaign_steps",
+  {
+    id: text("id").primaryKey(),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => campaigns.id, { onDelete: "cascade" }),
+    stepNo: integer("step_no").notNull(),
+    delayHours: integer("delay_hours").notNull().default(0),
+    /** The prompt template for this step. */
+    template: text("template").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(now),
+  },
+  (table) => [
+    uniqueIndex("campaign_steps_no_idx").on(table.campaignId, table.stepNo),
+  ],
+);
+
+/** A contact enrolled in a campaign, with the next step they are due. */
+export const enrollments = sqliteTable(
+  "enrollments",
+  {
+    id: text("id").primaryKey(),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => campaigns.id, { onDelete: "cascade" }),
+    contactId: text("contact_id")
+      .notNull()
+      .references(() => contacts.id, { onDelete: "cascade" }),
+    nextRunAt: integer("next_run_at", { mode: "timestamp_ms" }).notNull(),
+    state: text("state", {
+      enum: ["active", "unsubscribed", "completed"],
+    })
+      .notNull()
+      .default("active"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(now),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(now),
+  },
+  (table) => [
+    index("enrollments_due_idx").on(table.state, table.nextRunAt),
+    uniqueIndex("enrollments_campaign_contact_idx").on(
+      table.campaignId,
+      table.contactId,
+    ),
+  ],
+);
+
+export type Account = typeof accounts.$inferSelect;export type NewAccount = typeof accounts.$inferInsert;
 export type AuditEntry = typeof auditLog.$inferSelect;
 export type Contact = typeof contacts.$inferSelect;
 export type AllowlistRule = typeof allowlistRules.$inferSelect;
@@ -205,3 +303,7 @@ export type MessageStatus = Message["status"];
 export type MessageSource = Message["source"];
 export type SavedPrompt = typeof savedPrompts.$inferSelect;
 export type Job = typeof jobs.$inferSelect;
+export type Draft = typeof drafts.$inferSelect;
+export type Campaign = typeof campaigns.$inferSelect;
+export type CampaignStep = typeof campaignSteps.$inferSelect;
+export type Enrollment = typeof enrollments.$inferSelect;

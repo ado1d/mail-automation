@@ -85,6 +85,34 @@ describe("loadConfig", () => {
     expect(config.google.configured).toBe(false);
   });
 
+  it("defaults the AI model and reports AI as unconfigured without a key", () => {
+    const config = loadConfig(baseEnv());
+
+    expect(config.ai.model).toBe("gpt-6-luna");
+    expect(config.ai.apiKey).toBe("");
+    expect(config.ai.configured).toBe(false);
+  });
+
+  it("reads the AI key and model", () => {
+    const config = loadConfig({
+      ...baseEnv(),
+      OPENAI_API_KEY: "sk-test-key",
+      AI_MODEL: "gpt-6-mini",
+    });
+
+    expect(config.ai).toEqual({
+      apiKey: "sk-test-key",
+      model: "gpt-6-mini",
+      configured: true,
+    });
+  });
+
+  it("treats an empty AI key as unconfigured", () => {
+    const config = loadConfig({ ...baseEnv(), OPENAI_API_KEY: "" });
+    expect(config.ai.configured).toBe(false);
+    expect(config.ai.model).toBe("gpt-6-luna");
+  });
+
   it("rejects a token key that is not 32 bytes", () => {
     expect(() =>
       loadConfig({

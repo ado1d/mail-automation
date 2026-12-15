@@ -11,7 +11,11 @@ import { normalizeRecipients } from "../policy/recipients";
 import type { AllowlistRepo } from "../repos/allowlist-rules";
 import type { AuditRepo } from "../repos/audit";
 import type { ContactsRepo } from "../repos/contacts";
+import type { DraftsRepo } from "../repos/drafts";
 import type { MessagesRepo } from "../repos/messages";
+import { createLogger } from "../logging/logger";
+
+const logger = createLogger("send.service");
 
 /** Local midnight, so "today's cap" matches the operator's day. */
 export function startOfLocalDay(at: Date): Date {
@@ -24,7 +28,9 @@ export interface SendMeta {
   confirmed?: boolean;
   prompt?: string | null;
   aiModel?: string | null;
-  costCents?: number;
+  costMicros?: number;
+  /** Campaign sources only: sends already made in the current run. */
+  campaignSendsThisRun?: number;
 }
 
 export interface SendResult {
@@ -43,6 +49,8 @@ export interface SendServiceDeps {
   allowlist: AllowlistRepo;
   contacts: ContactsRepo;
   audit: AuditRepo;
+  /** Optional: when present, held messages join the review queue. */
+  drafts?: DraftsRepo;
   now?: () => Date;
 }
 
@@ -105,6 +113,8 @@ export function createSendService(deps: SendServiceDeps) {
           usedIdempotencyKeys: deps.messages.sentKeysSince(deps.accountId, since),
           autoReplyThreadCap: deps.config.limits.autoRepliesPerThread,
           threadReplies,
+          campaignSendsThisRun: meta.campaignSendsThisRun,
+          campaignRunCap: deps.config.limits.perCampaignRun,
         },
         {
           source: meta.source,
@@ -125,7 +135,7 @@ export function createSendService(deps: SendServiceDeps) {
         source: meta.source,
         prompt: meta.prompt,
         aiModel: meta.aiModel,
-        costCents: meta.costCents,
+        costMicros: meta.costMicros,
         idempotencyKey: verdict.idempotencyKey,
         id: randomUUID(),
       };
@@ -135,6 +145,12 @@ export function createSendService(deps: SendServiceDeps) {
           ...base,
           status: "blocked",
           blockReason: reasonCodes.join(","),
+        });
+        logger.warn("message blocked", {
+          messageId,
+          reasons: reasonCodes,
+          source: meta.source,
+          recipients: verdict.recipients,
         });
         deps.audit.record({
           actor: "system",
@@ -161,6 +177,19 @@ export function createSendService(deps: SendServiceDeps) {
           action: "message.drafted",
           subjectId: messageId,
           detail: { reasons: reasonCodes, recipients: verdict.recipients },
+        });
+        // Put it in the review queue so the drafts screen can show it.
+        deps.drafts?.upsert({
+          id: randomUUID(),
+          messageId,
+          reasonBlocked: reasonCodes.join(","),
+          reviewToken: randomUUID(),
+        });
+        logger.info("message held as draft", {
+          messageId,
+          reasons: reasonCodes,
+          source: meta.source,
+          recipients: verdict.recipients,
         });
         return {
           messageId,
@@ -200,6 +229,12 @@ export function createSendService(deps: SendServiceDeps) {
             gmailMessageId: sent.id,
             source: meta.source,
           },
+        });
+        logger.info("message sent", {
+          messageId,
+          gmailMessageId: sent.id,
+          source: meta.source,
+          recipients: verdict.recipients,
         });
 
         return {

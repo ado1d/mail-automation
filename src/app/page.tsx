@@ -31,10 +31,51 @@ export default function Home() {
             Connect Gmail, review limits, flip the kill switch.
           </p>
         </Link>
-        <div className="rounded-xl border border-dashed border-neutral-200 p-5 dark:border-neutral-800">
-          <h2 className="font-medium text-neutral-400">Composer</h2>
-          <p className="mt-1 text-sm text-neutral-500">Arrives in Phase 1.</p>
-        </div>
+        <Link
+          href="/compose"
+          className="rounded-xl border border-neutral-200 p-5 transition-colors hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-900"
+        >
+          <h2 className="font-medium">Composer</h2>
+          <p className="mt-1 text-sm text-neutral-500">
+            Describe the email, pick a version, edit it, send it.
+          </p>
+        </Link>
+        <Link
+          href="/drafts"
+          className="rounded-xl border border-neutral-200 p-5 transition-colors hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-900"
+        >
+          <h2 className="font-medium">Review queue</h2>
+          <p className="mt-1 text-sm text-neutral-500">
+            Messages held by a policy rule, waiting for your approval.
+          </p>
+        </Link>
+        <Link
+          href="/logs"
+          className="rounded-xl border border-neutral-200 p-5 transition-colors hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-900"
+        >
+          <h2 className="font-medium">Logs</h2>
+          <p className="mt-1 text-sm text-neutral-500">
+            Every draft that was written, what it cost, what it flagged.
+          </p>
+        </Link>
+        <Link
+          href="/documents"
+          className="rounded-xl border border-neutral-200 p-5 transition-colors hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-900"
+        >
+          <h2 className="font-medium">Bulk send</h2>
+          <p className="mt-1 text-sm text-neutral-500">
+            Turn a PDF or a spreadsheet into one email per person.
+          </p>
+        </Link>
+        <Link
+          href="/campaigns"
+          className="rounded-xl border border-neutral-200 p-5 transition-colors hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-900"
+        >
+          <h2 className="font-medium">Campaigns</h2>
+          <p className="mt-1 text-sm text-neutral-500">
+            Drip sequences: enrol people and let the scheduler send each step.
+          </p>
+        </Link>
       </div>
     </main>
   );

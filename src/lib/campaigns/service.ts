@@ -1,0 +1,270 @@
+import type { AppConfig } from "../config";
+import type { EmailWriter } from "../ai/writer";
+import type { OutboundEmail } from "../mail/types";
+import type { SendService } from "../send/service";
+import type { AuditRepo } from "../repos/audit";
+import type { CampaignsRepo } from "../repos/campaigns";
+import type { ContactsRepo } from "../repos/contacts";
+import type { JobsRepo } from "../repos/jobs";
+import { createLogger } from "../logging/logger";
+
+const logger = createLogger("campaigns.service");
+
+export interface CampaignRunOutcome {
+  /** Steps that were sent. */
+  sent: number;
+  /** Steps that were held for review. */
+  held: number;
+  /** Steps that were skipped, e.g. an unsubscribed contact. */
+  skipped: number;
+  /** Steps that threw. */
+  failed: number;
+}
+
+export interface CampaignServiceDeps {
+  config: AppConfig;
+  campaigns: CampaignsRepo;
+  contacts: ContactsRepo;
+  jobs: JobsRepo;
+  writer: EmailWriter;
+  send: SendService;
+  audit: AuditRepo;
+  now?: () => Date;
+}
+
+export interface CampaignCreateInput {
+  id: string;
+  name: string;
+  scheduleCron?: string | null;
+  steps: {
+    id: string;
+    stepNo: number;
+    delayHours?: number;
+    template: string;
+  }[];
+}
+
+/** The job id for a campaign step. Stable, so a re-queue is not a duplicate. */
+export function campaignStepJobId(
+  campaignId: string,
+  contactId: string,
+): string {
+  return `campaign:${campaignId}:${contactId}`;
+}
+
+/**
+ * Campaigns: the drip sequences and the people enrolled in them.
+ *
+ * The service does two jobs. It turns a campaign into durable `jobs` rows so
+ * the scheduler can pick them up, and it can send a single step right now,
+ * without waiting for a tick.
+ */
+export function createCampaignService(deps: CampaignServiceDeps) {
+  const now = deps.now ?? (() => new Date());
+
+  /** Creates a campaign and its steps. */
+  function create(input: CampaignCreateInput): string {
+    const campaignId = deps.campaigns.create({
+      id: input.id,
+      name: input.name,
+      scheduleCron: input.scheduleCron ?? null,
+    });
+
+    for (const step of input.steps) {
+      deps.campaigns.addStep({
+        id: step.id,
+        campaignId,
+        stepNo: step.stepNo,
+        delayHours: step.delayHours ?? 0,
+        template: step.template,
+      });
+    }
+
+    deps.audit.record({
+      actor: "system",
+      action: "campaign.created",
+      subjectId: campaignId,
+      detail: { name: input.name, steps: input.steps.length },
+    });
+
+    return campaignId;
+  }
+
+  /** Enrols a contact, starting at the first step. */
+  function enroll(input: {
+    id: string;
+    campaignId: string;
+    contactId: string;
+  }): string {
+    const campaign = deps.campaigns.get(input.campaignId);
+    if (!campaign) {
+      throw new Error(`no such campaign: ${input.campaignId}`);
+    }
+
+    const contact = deps.contacts.list().find((c) => c.id === input.contactId);
+    if (!contact) {
+      throw new Error(`no such contact: ${input.contactId}`);
+    }
+
+    const enrollmentId = deps.campaigns.enroll({
+      id: input.id,
+      campaignId: input.campaignId,
+      contactId: input.contactId,
+      nextRunAt: now(),
+    });
+
+    deps.audit.record({
+      actor: "system",
+      action: "campaign.enrolled",
+      subjectId: enrollmentId,
+      detail: { campaignId: input.campaignId, contactId: input.contactId },
+    });
+
+    return enrollmentId;
+  }
+
+  /**
+   * Queues a job for every enrolment that is due.
+   *
+   * The job id is derived from the campaign and the contact, so queueing the
+   * same enrolment twice does not create a second job.
+   */
+  function queueDue(limit = 50): number {
+    const due = deps.campaigns.due(now(), limit);
+    let queued = 0;
+
+    for (const enrollment of due) {
+      deps.jobs.enqueue({
+        id: campaignStepJobId(enrollment.campaignId, enrollment.contactId),
+        kind: "campaign.step",
+        payload: {
+          campaignId: enrollment.campaignId,
+          contactId: enrollment.contactId,
+        },
+        runAt: enrollment.nextRunAt,
+      });
+      queued += 1;
+    }
+
+    return queued;
+  }
+
+  /**
+   * Sends one step to one contact, right now.
+   *
+   * The same checks the scheduler makes are made here: an inactive campaign,
+   * a contact who is not enrolled, and a contact who unsubscribed all stop
+   * the send.
+   */
+  async function runNow(input: {
+    campaignId: string;
+    contactId: string;
+  }): Promise<CampaignRunOutcome> {
+    const outcome: CampaignRunOutcome = { sent: 0, held: 0, skipped: 0, failed: 0 };
+
+    const campaign = deps.campaigns.get(input.campaignId);
+    if (!campaign) throw new Error(`no such campaign: ${input.campaignId}`);
+
+    if (campaign.status !== "active") {
+      logger.info("skipping an inactive campaign", {
+        campaignId: campaign.id,
+        status: campaign.status,
+      });
+      outcome.skipped += 1;
+      return outcome;
+    }
+
+    const enrollment = deps.campaigns.enrollment(input.campaignId, input.contactId);
+    if (!enrollment) {
+      logger.info("skipping a contact who is not enrolled", {
+        campaignId: input.campaignId,
+        contactId: input.contactId,
+      });
+      outcome.skipped += 1;
+      return outcome;
+    }
+
+    if (enrollment.state === "unsubscribed") {
+      logger.info("skipping an unsubscribed contact", {
+        campaignId: input.campaignId,
+        contactId: input.contactId,
+      });
+      outcome.skipped += 1;
+      return outcome;
+    }
+
+    const contact = deps.contacts.list().find((c) => c.id === input.contactId);
+    if (!contact) throw new Error(`no such contact: ${input.contactId}`);
+
+    const steps = deps.campaigns.steps(input.campaignId);
+    if (steps.length === 0) throw new Error("the campaign has no steps");
+
+    const [step] = steps;
+    if (!step) throw new Error("the campaign has no steps");
+
+    const drafts = await deps.writer.generate({
+      prompt: step.template,
+      grounding: {
+        contact: { name: contact.name, email: contact.email },
+      },
+    });
+
+    const [draft] = drafts;
+    if (!draft) throw new Error("the model returned no draft");
+
+    const email: OutboundEmail = {
+      to: [contact.email],
+      subject: draft.draft.subject,
+      body: draft.draft.body,
+    };
+
+    const result = await deps.send.send(email, {
+      source: "campaign",
+      prompt: step.template,
+      aiModel: draft.model,
+      costMicros: draft.costMicros,
+    });
+
+    const next = deps.campaigns.nextStep(input.campaignId, step.stepNo);
+    deps.campaigns.advance(input.campaignId, input.contactId, next, now());
+
+    deps.audit.record({
+      actor: "system",
+      action: "campaign.step.sent",
+      subjectId: result.messageId,
+      detail: {
+        campaignId: input.campaignId,
+        contactId: input.contactId,
+        stepNo: step.stepNo,
+        decision: result.decision,
+        gmailMessageId: result.gmailMessageId,
+      },
+    });
+
+    if (result.decision === "send") {
+      outcome.sent += 1;
+    } else if (result.decision === "draft") {
+      outcome.held += 1;
+    } else {
+      outcome.skipped += 1;
+    }
+
+    return outcome;
+  }
+
+  /** Stops sending to someone. A later step cannot bring them back. */
+  function unsubscribe(campaignId: string, contactId: string): void {
+    deps.campaigns.unsubscribe(campaignId, contactId);
+
+    deps.audit.record({
+      actor: "system",
+      action: "campaign.unsubscribed",
+      subjectId: `${campaignId}:${contactId}`,
+      detail: { campaignId, contactId },
+    });
+  }
+
+  return { create, enroll, queueDue, runNow, unsubscribe };
+}
+
+export type CampaignService = ReturnType<typeof createCampaignService>;

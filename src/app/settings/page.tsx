@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { connection } from "next/server";
 import { getContainer } from "@/lib/container";
+import { AutoReply } from "./autoreply";
 
 const ERROR_MESSAGES: Record<string, string> = {
   state_mismatch: "The sign-in attempt expired or came from another tab. Try again.",
@@ -37,6 +38,10 @@ export default function SettingsPage({
 
       <Suspense fallback={<AccountsSkeleton />}>
         <Accounts />
+      </Suspense>
+
+      <Suspense fallback={null}>
+        <AutoReply />
       </Suspense>
     </main>
   );

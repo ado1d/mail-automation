@@ -18,7 +18,7 @@ export interface MessageInput {
   source: MessageSource;
   prompt?: string | null;
   aiModel?: string | null;
-  costCents?: number;
+  costMicros?: number;
   idempotencyKey: string;
   blockReason?: string | null;
 }
@@ -35,9 +35,10 @@ export interface MessageRecord {
   source: MessageSource;
   prompt: string | null;
   aiModel: string | null;
-  costCents: number;
+  costMicros: number;
   gmailMessageId: string | null;
   gmailThreadId: string | null;
+  gmailDraftId: string | null;
   idempotencyKey: string;
   blockReason: string | null;
   createdAt: Date;
@@ -72,7 +73,7 @@ export function createMessagesRepo(db: Db) {
           source: input.source,
           prompt: input.prompt ?? null,
           aiModel: input.aiModel ?? null,
-          costCents: input.costCents ?? 0,
+          costMicros: input.costMicros ?? 0,
           idempotencyKey: input.idempotencyKey,
           blockReason: input.blockReason ?? null,
           createdAt: now,
@@ -89,7 +90,7 @@ export function createMessagesRepo(db: Db) {
             status: input.status,
             prompt: input.prompt ?? null,
             aiModel: input.aiModel ?? null,
-            costCents: input.costCents ?? 0,
+            costMicros: input.costMicros ?? 0,
             blockReason: input.blockReason ?? null,
             updatedAt: now,
           },
@@ -120,10 +121,13 @@ export function createMessagesRepo(db: Db) {
       if (result.changes === 0) throw new Error(`message not found: ${id}`);
     },
 
-    /** Moves a message to draft, blocked or failed, recording why. */
+    /** Moves a message to draft, blocked, discarded or failed, recording why. */
     markHeld(
       id: string,
-      status: Extract<MessageStatus, "draft" | "blocked" | "failed">,
+      status: Extract<
+        MessageStatus,
+        "draft" | "blocked" | "failed" | "discarded"
+      >,
       reason: string,
     ): void {
       const result = db
@@ -135,9 +139,58 @@ export function createMessagesRepo(db: Db) {
       if (result.changes === 0) throw new Error(`message not found: ${id}`);
     },
 
+    /**
+     * Rewrites the text of a message.
+     *
+     * Used by the drafts screen: an operator can fix a held message before
+     * approving it. The status is untouched — editing is not approval.
+     */
+    updateContent(
+      id: string,
+      content: { subject: string; body: string },
+    ): void {
+      const result = db
+        .update(messages)
+        .set({
+          subject: content.subject,
+          body: content.body,
+          updatedAt: new Date(),
+        })
+        .where(eq(messages.id, id))
+        .run();
+
+      if (result.changes === 0) throw new Error(`message not found: ${id}`);
+    },
+
     findById(id: string): MessageRecord | null {
       const row = db.select().from(messages).where(eq(messages.id, id)).get();
       return row ? toRecord(row) : null;
+    },
+
+    /**
+     * Records that the message was pushed into the Gmail Drafts folder, so
+     * the operator can send it from their phone.
+     */
+    markDraftPushed(id: string, gmailDraftId: string): void {
+      const result = db
+        .update(messages)
+        .set({ gmailDraftId, updatedAt: new Date() })
+        .where(eq(messages.id, id))
+        .run();
+
+      if (result.changes === 0) throw new Error(`message not found: ${id}`);
+    },
+
+    /** Messages in one status, newest first. The drafts screen uses this. */
+    listByStatus(status: MessageStatus, limit = 50): MessageRecord[] {
+      return db
+        .select()
+        .from(messages)
+        .where(eq(messages.status, status))
+        .orderBy(desc(messages.createdAt), sql`rowid desc`)
+        .limit(limit)
+        .all()
+        .map(toRecord);
     },
 
     listRecent(limit = 50): MessageRecord[] {
@@ -257,9 +310,10 @@ function toRecord(row: typeof messages.$inferSelect): MessageRecord {
     source: row.source,
     prompt: row.prompt,
     aiModel: row.aiModel,
-    costCents: row.costCents,
+    costMicros: row.costMicros,
     gmailMessageId: row.gmailMessageId,
     gmailThreadId: row.gmailThreadId,
+    gmailDraftId: row.gmailDraftId,
     idempotencyKey: row.idempotencyKey,
     blockReason: row.blockReason,
     createdAt: row.createdAt,

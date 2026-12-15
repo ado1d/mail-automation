@@ -72,6 +72,12 @@ beforeEach(() => {
       draftId: "d-1",
       message: { id: "m-1", threadId: "t-1" },
     })),
+    listMessages: vi.fn(async () => []),
+    getThread: vi.fn(async (threadId: string) => ({
+      id: threadId,
+      subject: "",
+      messages: [],
+    })),
   };
 });
 
@@ -118,13 +124,13 @@ describe("send service — the send path", () => {
       source: "composer",
       prompt: "write a follow-up about invoice 42",
       aiModel: "gpt-5",
-      costCents: 2,
+      costMicros: 450,
     });
 
     expect(messages.findById(result.messageId)).toMatchObject({
       prompt: "write a follow-up about invoice 42",
       aiModel: "gpt-5",
-      costCents: 2,
+      costMicros: 450,
     });
   });
 });

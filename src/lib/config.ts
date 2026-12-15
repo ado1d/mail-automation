@@ -51,6 +51,45 @@ const envSchema = z.object({
     2,
   ),
   MAIL_MAX_RECIPIENTS: optionalPositiveInt("MAIL_MAX_RECIPIENTS", 20),
+  MAIL_RATE_LIMIT_PER_MINUTE: optionalPositiveInt(
+    "MAIL_RATE_LIMIT_PER_MINUTE",
+    30,
+  ),
+  MAIL_AUTOREPLY_ENABLED: z
+    .string()
+    .optional()
+    .transform((value) => value === "1" || value === "true"),
+  MAIL_AUTOREPLY_MIN_CONFIDENCE: z
+    .string()
+    .optional()
+    .transform((value) => {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) && parsed > 0 && parsed <= 1 ? parsed : 0.8;
+    }),
+  MAIL_WATCHER_POLL_SECONDS: optionalPositiveInt(
+    "MAIL_WATCHER_POLL_SECONDS",
+    120,
+  ),
+  MAIL_SCHEDULER_TICK_SECONDS: optionalPositiveInt(
+    "MAIL_SCHEDULER_TICK_SECONDS",
+    60,
+  ),
+  MAIL_DIGEST_HOUR: z
+    .string()
+    .optional()
+    .transform((value) => {
+      const parsed = Number(value);
+      return Number.isInteger(parsed) && parsed >= 0 && parsed <= 23 ? parsed : 8;
+    }),
+  MAIL_LOG_LEVEL: z
+    .enum(["debug", "info", "warn", "error"])
+    .optional()
+    .transform((value) => value ?? "info"),
+  OPENAI_API_KEY: z.string().optional(),
+  AI_MODEL: z
+    .string()
+    .optional()
+    .transform((value) => value || "gpt-6-luna"),
 });
 
 export interface AppConfig {
@@ -59,6 +98,12 @@ export interface AppConfig {
     clientSecret: string;
     redirectUri: string;
     /** False until both halves of the OAuth client are present. */
+    configured: boolean;
+  };
+  ai: {
+    apiKey: string;
+    model: string;
+    /** False until OPENAI_API_KEY is present; the UI says so instead of failing a request. */
     configured: boolean;
   };
   tokenKey: string;
@@ -71,6 +116,24 @@ export interface AppConfig {
     autoRepliesPerThread: number;
     maxRecipientsPerMessage: number;
   };
+  /** Requests allowed per minute, per route, for the local API. */
+  rateLimit: {
+    requestsPerMinute: number;
+  };
+  /** The inbox watcher and automatic replies. Off unless explicitly enabled. */
+  autoreply: {
+    enabled: boolean;
+    /** Below this the reply is held as a draft instead of being sent. */
+    minConfidence: number;
+    pollSeconds: number;
+  };
+  /** The in-process scheduler that drains the jobs table. */
+  scheduler: {
+    tickSeconds: number;
+    /** Local hour of day the daily digest is sent. */
+    digestHour: number;
+  };
+  logLevel: "debug" | "info" | "warn" | "error";
 }
 
 /**
@@ -107,6 +170,11 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       redirectUri: data.GOOGLE_REDIRECT_URI,
       configured: Boolean(data.GOOGLE_CLIENT_ID && data.GOOGLE_CLIENT_SECRET),
     },
+    ai: {
+      apiKey: data.OPENAI_API_KEY ?? "",
+      model: data.AI_MODEL,
+      configured: Boolean(data.OPENAI_API_KEY),
+    },
     tokenKey: data.MAIL_TOKEN_KEY,
     dbPath: data.MAIL_DB_PATH,
     killSwitch: data.MAIL_KILL_SWITCH,
@@ -117,6 +185,19 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       autoRepliesPerThread: data.MAIL_AUTOREPLY_THREAD_CAP,
       maxRecipientsPerMessage: data.MAIL_MAX_RECIPIENTS,
     },
+    rateLimit: {
+      requestsPerMinute: data.MAIL_RATE_LIMIT_PER_MINUTE,
+    },
+    autoreply: {
+      enabled: data.MAIL_AUTOREPLY_ENABLED,
+      minConfidence: data.MAIL_AUTOREPLY_MIN_CONFIDENCE,
+      pollSeconds: data.MAIL_WATCHER_POLL_SECONDS,
+    },
+    scheduler: {
+      tickSeconds: data.MAIL_SCHEDULER_TICK_SECONDS,
+      digestHour: data.MAIL_DIGEST_HOUR,
+    },
+    logLevel: data.MAIL_LOG_LEVEL,
   };
 }
 

@@ -18,6 +18,7 @@ export type PolicyReasonCode =
   | "recipient_daily_cap_reached"
   | "bulk_requires_confirmation"
   | "document_requires_confirmation"
+  | "campaign_run_cap_reached"
   | "thread_reply_cap_reached"
   | "empty_subject"
   | "empty_body"
@@ -48,6 +49,10 @@ export interface PolicyState {
   autoReplyThreadCap: number;
   /** Set for auto-replies: replies already sent in this thread. */
   threadReplies?: number;
+  /** Campaign sources only: how many sends this campaign run has made. */
+  campaignSendsThisRun?: number;
+  /** Campaign sources only: the blast-radius cap for a single run. */
+  campaignRunCap?: number;
 }
 
 export interface PolicyMeta {
@@ -176,6 +181,19 @@ export function evaluateSend(
     draft(
       "thread_reply_cap_reached",
       `This thread already has ${state.threadReplies} automatic replies, so it stops here.`,
+    );
+  }
+
+  // The per-run cap bounds one campaign run, not the day. It stops a bad
+  // campaign from sending its whole list before the operator can stop it.
+  if (
+    meta.source === "campaign" &&
+    state.campaignRunCap !== undefined &&
+    (state.campaignSendsThisRun ?? 0) >= state.campaignRunCap
+  ) {
+    draft(
+      "campaign_run_cap_reached",
+      `This campaign run has already sent ${state.campaignRunCap} emails, so the rest wait for the next run.`,
     );
   }
 

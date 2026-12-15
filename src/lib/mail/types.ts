@@ -21,10 +21,42 @@ export interface DraftResult {
   message: SentMessage;
 }
 
+/** One message read back out of the mailbox. */
+export interface InboundMessage {
+  id: string;
+  threadId: string;
+  from: string;
+  to: string;
+  subject: string;
+  /** Plain text. HTML is stripped rather than handed to the model raw. */
+  body: string;
+  /** RFC 3339 timestamp, or an empty string when Gmail gave none. */
+  date: string;
+  snippet: string;
+}
+
+export interface InboundThread {
+  id: string;
+  subject: string;
+  messages: InboundMessage[];
+}
+
+/** A Gmail search, kept in the vendor's own query language. */
+export interface MailQuery {
+  maxResults?: number;
+  /** A Gmail search expression, e.g. `is:unread -label:spam`. */
+  q?: string;
+  labelIds?: string[];
+}
+
 export interface MailProvider {
   getProfile(): Promise<{ email: string }>;
   send(email: OutboundEmail): Promise<SentMessage>;
   createDraft(email: OutboundEmail): Promise<DraftResult>;
+  /** Reads messages. Used by the watcher and by thread grounding. */
+  listMessages(query: MailQuery): Promise<InboundMessage[]>;
+  /** Reads one thread and every message in it. */
+  getThread(threadId: string): Promise<InboundThread>;
 }
 
 /** Raised when the provider cannot complete a send. Never retried blindly. */

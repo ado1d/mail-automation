@@ -15,6 +15,20 @@
       "when": 1797331219892,
       "tag": "0001_parched_madame_masque",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797332274201,
+      "tag": "0002_micro_dollar_costs",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797343851764,
+      "tag": "0003_jazzy_natasha_romanoff",
+      "breakpoints": true
     }
   ]
 }

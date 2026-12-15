@@ -9,10 +9,17 @@ function fakeGmail(overrides: Partial<GmailApi["users"]> = {}): GmailApi {
       })),
       messages: {
         send: vi.fn(async () => ({ data: { id: "m1", threadId: "t1" } })),
+        list: vi.fn(async () => ({ data: { messages: [] } })),
+        get: vi.fn(async () => ({ data: {} })),
       },
       drafts: {
         create: vi.fn(async () => ({
           data: { id: "d1", message: { id: "m1", threadId: "t1" } },
+        })),
+      },
+      threads: {
+        get: vi.fn(async () => ({
+          data: { id: "t1", subject: "Hello", messages: [] },
         })),
       },
       ...overrides,
@@ -54,7 +61,11 @@ describe("GmailProvider", () => {
 
   it("throws when Gmail returns no message id", async () => {
     const gmail = fakeGmail({
-      messages: { send: vi.fn(async () => ({ data: {} })) },
+      messages: {
+        send: vi.fn(async () => ({ data: {} })),
+        list: vi.fn(async () => ({ data: { messages: [] } })),
+        get: vi.fn(async () => ({ data: {} })),
+      },
     });
     const provider = createGmailProvider({ gmail, from: "owner@gmail.com" });
 

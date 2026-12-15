@@ -1,0 +1,26 @@
+import { connection } from "next/server";
+import { getContainer, getSettingsService } from "@/lib/container";
+import { AutoReplyControls } from "./controls";
+
+/**
+ * The auto-reply panel.
+ *
+ * Reads SQLite through a synchronous driver, so `connection()` must run first —
+ * otherwise Next would bake the saved switch into the page.
+ */
+export async function AutoReply() {
+  await connection();
+
+  const settings = getSettingsService().get();
+  const connected = getContainer()
+    .accounts.list()
+    .some((account) => account.status === "connected");
+
+  return (
+    <AutoReplyControls
+      enabled={settings.autoReplyEnabled}
+      minConfidence={settings.autoReplyMinConfidence}
+      connected={connected}
+    />
+  );
+}

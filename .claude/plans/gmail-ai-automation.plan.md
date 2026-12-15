@@ -92,7 +92,7 @@ interface so tests can use a fake.
 | `accounts` | Gmail OAuth credentials | `email`, `refresh_token` (encrypted), `scopes`, `status` |
 | `contacts` | Known recipients | `email`, `name`, `allowlisted`, `notes`, `last_contacted_at` |
 | `allowlist_rules` | Domain / address allow rules | `pattern`, `mode` (exact/domain), `active` |
-| `messages` | Every outbound email | `account_id`, `to`, `subject`, `body`, `status`, `source`, `ai_model`, `cost_cents`, `gmail_message_id`, `idempotency_key` |
+| `messages` | Every outbound email | `account_id`, `to`, `subject`, `body`, `status`, `source`, `ai_model`, `cost_micros`, `gmail_message_id`, `idempotency_key` |
 | `drafts` | Awaiting approval | `message_id`, `reason_blocked`, `review_token` |
 | `saved_prompts` | Reusable composer prompts | `name`, `prompt_text`, `defaults_json` |
 | `campaigns` | Scheduled sequences | `name`, `status`, `schedule_cron` |

@@ -1,5 +1,8 @@
 import { connection } from "next/server";
 import { getContainer } from "@/lib/container";
+import { createLogger } from "@/lib/logging/logger";
+
+const logger = createLogger("health");
 
 /** Liveness probe for the local UI and for smoke tests after a deploy. */
 export async function GET(): Promise<Response> {
@@ -13,7 +16,9 @@ export async function GET(): Promise<Response> {
       killSwitch: config.killSwitch,
     });
   } catch (error) {
-    console.error("health check failed:", error);
+    logger.error("health check failed", {
+      reason: error instanceof Error ? error.message : "unknown error",
+    });
     return Response.json({ ok: false }, { status: 503 });
   }
 }

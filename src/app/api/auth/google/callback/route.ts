@@ -4,7 +4,9 @@ import { NextResponse, type NextRequest } from "next/server";
 import { exchangeCode, fetchUserEmail } from "@/lib/auth/google";
 import { getContainer } from "@/lib/container";
 import { safeEqual } from "@/lib/security/crypto";
+import { createLogger } from "@/lib/logging/logger";
 
+const logger = createLogger("auth.google");
 const STATE_COOKIE = "gmail_oauth_state";
 
 function back(request: NextRequest, query: string): NextResponse {
@@ -49,7 +51,10 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     return back(request, "connected=1");
   } catch (error) {
     // Log the detail server-side; show only a coarse code in the URL.
-    console.error("Gmail connect failed:", error);
+    logger.error("Gmail connect failed", {
+      reason: error instanceof Error ? error.message : "unknown error",
+      stack: error instanceof Error ? error.stack : undefined,
+    });
     audit.record({
       actor: "user",
       action: "gmail.connect_failed",

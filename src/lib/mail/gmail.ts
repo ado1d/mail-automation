@@ -2,10 +2,43 @@ import { buildMimeMessage, toBase64Url } from "./mime";
 import {
   MailProviderError,
   type DraftResult,
+  type InboundMessage,
+  type InboundThread,
   type MailProvider,
+  type MailQuery,
   type OutboundEmail,
   type SentMessage,
 } from "./types";
+
+/** The parts of a Gmail message payload we read. */
+interface GmailHeader {
+  name?: string | null;
+  value?: string | null;
+}
+
+interface GmailBodyPart {
+  mimeType?: string | null;
+  body?: { data?: string | null } | null;
+  parts?: GmailBodyPart[] | null;
+}
+
+interface GmailMessagePayload {
+  headers?: GmailHeader[] | null;
+  body?: { data?: string | null } | null;
+  parts?: GmailBodyPart[] | null;
+}
+
+interface GmailRawMessage {
+  id?: string | null;
+  threadId?: string | null;
+  snippet?: string | null;
+  payload?: GmailMessagePayload | null;
+}
+
+interface GmailRawThread {
+  id?: string | null;
+  messages?: GmailRawMessage[] | null;
+}
 
 /**
  * The slice of the Gmail client we use. Typing it locally keeps the provider
@@ -21,6 +54,17 @@ export interface GmailApi {
         userId: string;
         requestBody: { raw: string; threadId?: string };
       }): Promise<{ data: { id?: string | null; threadId?: string | null } }>;
+      list(args: {
+        userId: string;
+        q?: string;
+        maxResults?: number;
+        labelIds?: string[];
+      }): Promise<{ data: { messages?: Array<{ id?: string | null }> | null } }>;
+      get(args: {
+        userId: string;
+        id: string;
+        format?: string;
+      }): Promise<{ data: GmailRawMessage }>;
     };
     drafts: {
       create(args: {
@@ -32,6 +76,13 @@ export interface GmailApi {
           message?: { id?: string | null; threadId?: string | null } | null;
         };
       }>;
+    };
+    threads: {
+      get(args: {
+        userId: string;
+        id: string;
+        format?: string;
+      }): Promise<{ data: GmailRawThread }>;
     };
   };
 }
@@ -105,5 +156,142 @@ export function createGmailProvider({
         },
       };
     },
+
+    async listMessages(query: MailQuery): Promise<InboundMessage[]> {
+      const response = await gmail.users.messages.list({
+        userId: "me",
+        ...(query.q ? { q: query.q } : {}),
+        ...(query.labelIds?.length ? { labelIds: query.labelIds } : {}),
+        maxResults: query.maxResults ?? 25,
+      });
+
+      const ids = (response.data.messages ?? [])
+        .map((message) => message.id)
+        .filter((id): id is string => Boolean(id));
+
+      const messages: InboundMessage[] = [];
+      for (const id of ids) {
+        const full = await gmail.users.messages.get({
+          userId: "me",
+          id,
+          format: "full",
+        });
+        messages.push(toInboundMessage(full.data));
+      }
+
+      return messages;
+    },
+
+    async getThread(threadId: string): Promise<InboundThread> {
+      const response = await gmail.users.threads.get({
+        userId: "me",
+        id: threadId,
+        format: "full",
+      });
+
+      const raw = response.data;
+      const messages = (raw.messages ?? []).map(toInboundMessage);
+
+      return {
+        id: raw.id ?? threadId,
+        subject: messages[0]?.subject ?? "",
+        messages,
+      };
+    },
   };
+}
+
+function toInboundMessage(raw: GmailRawMessage): InboundMessage {
+  const headers = new Map<string, string>();
+  for (const header of raw.payload?.headers ?? []) {
+    const name = header.name?.toLowerCase();
+    if (name && header.value) headers.set(name, header.value);
+  }
+
+  return {
+    id: raw.id ?? "",
+    threadId: raw.threadId ?? "",
+    from: headers.get("from") ?? "",
+    to: headers.get("to") ?? "",
+    subject: headers.get("subject") ?? "",
+    body: decodeBody(raw.payload),
+    date: headers.get("date") ?? "",
+    snippet: raw.snippet ?? "",
+  };
+}
+
+/**
+ * Turns a Gmail payload into plain text.
+ *
+ * HTML is stripped rather than passed on: the model reads text, and a raw HTML
+ * blob in the prompt is both noise and a place to hide instructions.
+ */
+function decodeBody(payload: GmailMessagePayload | null | undefined): string {
+  if (!payload) return "";
+
+  const parts = collectTextParts(payload);
+
+  if (parts.length > 0) {
+    return parts.join("\n\n").trim();
+  }
+
+  const fallback = decodeBase64Url(payload.body?.data);
+  return stripHtml(fallback).trim();
+}
+
+/** Collects the `text/plain` leaves of a multipart payload. */
+function collectTextParts(part: GmailBodyPart): string[] {
+  const collected: string[] = [];
+
+  const mimeType = part.mimeType ?? "";
+
+  if (mimeType === "text/plain" && part.body?.data) {
+    const text = decodeBase64Url(part.body.data);
+    if (text.trim()) collected.push(text.trim());
+    return collected;
+  }
+
+  for (const child of part.parts ?? []) {
+    collected.push(...collectTextParts(child));
+  }
+
+  // A multipart message with no text/plain part still has an HTML one; take it
+  // rather than returning an empty body.
+  if (collected.length === 0 && mimeType === "text/html" && part.body?.data) {
+    const text = stripHtml(decodeBase64Url(part.body.data)).trim();
+    if (text) collected.push(text);
+  }
+
+  return collected;
+}
+
+function decodeBase64Url(data: string | null | undefined): string {
+  if (!data) return "";
+
+  try {
+    const padded = data.replace(/-/g, "+").replace(/_/g, "/");
+    const binary = Buffer.from(padded, "base64").toString("utf8");
+    return binary;
+  } catch {
+    return "";
+  }
+}
+
+const TAG_PATTERN = /<[^>]*>/g;
+
+function stripHtml(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|tr|li|h[1-6])>/gi, "\n")
+    .replace(TAG_PATTERN, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }

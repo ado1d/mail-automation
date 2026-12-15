@@ -12,6 +12,13 @@
 
 # testing
 /coverage
+/test-results/
+/playwright-report/
+/playwright-results.json
+/playwright-results.xml
+
+# local tooling
+/.puku-cli/
 
 # next.js
 /.next/

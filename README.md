@@ -9,20 +9,51 @@ The full design lives in
 
 ## Status
 
-**Phase 1 in progress — the safety core and send path are done, the AI composer is next.**
+**All six phases are built. The app runs; a real send still needs your own OAuth credentials and API key.**
 
 | Phase | Scope | State |
 |-------|-------|-------|
 | 0 | Scaffold, SQLite, OAuth, `MailProvider` | built; real-send check waits on OAuth credentials |
-| 1 | Policy engine, send path, audit log | built · composer pending |
-| 2 | Drafts and approval UI | planned |
-| 3 | Inbox watcher and auto-reply | planned |
-| 4 | Document ingestion and bulk send | planned |
-| 5 | Campaigns, drip, digest | planned |
-| 6 | Hardening and coverage | planned |
+| 1 | Policy engine, send path, audit log, AI composer | built |
+| 2 | Drafts and approval UI, push to Gmail Drafts | built |
+| 3 | Inbox watcher and auto-reply | built |
+| 4 | Document ingestion and bulk send | built |
+| 5 | Campaigns, drip, scheduler, digest | built |
+| 6 | Rate limiting, logging, coverage thresholds | built |
 
 The policy tests and coverage evidence live in
 [`docs/tdd/phase-1-policy.tdd.md`](docs/tdd/phase-1-policy.tdd.md).
+
+### What each part does
+
+- **Composer** (`/compose`) — describe the email, get three drafts back, edit
+  one, send it. Drafts stream in as they are written.
+- **Review queue** (`/drafts`) — anything the policy engine held back. Approve
+  it to send, push it to your Gmail drafts, or discard it.
+- **Bulk send** (`/documents`) — upload a PDF, Word document or text file. The
+  assistant reads it, works out who it is for, and drafts one email per
+  person. You confirm the list before anything is sent.
+- **Campaigns** (`/campaigns`) — drip sequences. Enrol people, and the
+  scheduler sends each step when its delay has passed.
+- **Settings** (`/settings`) — connect Gmail, turn the watcher on and off,
+  adjust the confidence floor, flip the kill switch.
+- **Logs** (`/logs`) — every draft that was written, what it cost, what it
+  flagged.
+
+### How the safety rails work
+
+Every outbound message goes through `evaluateSend`, a pure function that
+returns one of three decisions:
+
+- **send** — allowed.
+- **draft** — held for your approval, with the reason recorded.
+- **block** — refused outright.
+
+The checks are independent, and the strictest one wins: an unknown recipient,
+a breached daily cap, an unlisted domain, a suspicious phrase, a repeat
+message, or the kill switch. Bulk sends always require an explicit
+confirmation, and an auto-reply needs three things at once — an allowlisted
+sender, enough confidence, and a thread that has not already had its quota.
 
 ## Setup
 
@@ -89,24 +120,59 @@ If you change it, update `GOOGLE_REDIRECT_URI` and the Google client together.
 ```
 src/
   app/
-    api/auth/google/          OAuth start + callback
-    api/health/               liveness probe
-    settings/                 connect + status UI
+    page.tsx                  home, the nav cards
+    compose/                  the composer
+    drafts/                   the review queue
+    documents/                document → bulk send
+    campaigns/                drip sequences
+    logs/                     the audit log
+    settings/                 connect, watcher, limits
+    api/
+      auth/google/            OAuth start + callback
+      compose/                draft, refine, stream
+      messages/               list, approve, discard, push, send
+      threads/                inbound threads
+      documents/              upload, extract, batch
+      campaigns/              list, create, enrol, run
+      scheduler/tick/         queue state, run one pass
+      autoreply/watch/        run one watcher pass
+      contacts/ prompts/ settings/ health/
   lib/
+    ai/                       provider, writer, prompts, cost, schema
+    api/                      rate limiting, error responses
     auth/google.ts            OAuth URLs, code exchange, profile lookup
+    autoreply/                classifier, watcher service
+    campaigns/                campaign service
+    compose/                  request parsing, email builder
     config.ts                 Zod-validated environment
     container.ts              composition root
     db/
       client.ts               SQLite + pragmas + migrations
       schema.ts               Drizzle schema
+    documents/                parse, extract, batch send
+    drafts/                   the review-queue service
+    logging/                  structured logger
     mail/
       mime.ts                 MIME builder (header-injection safe)
       gmail.ts                MailProvider implementation
       types.ts                provider contract
-    repos/                    accounts, settings, audit
+    policy/                   evaluate, allowlist, content, idempotency
+    repos/                    accounts, allowlist, audit, campaigns,
+                              contacts, drafts, jobs, messages,
+                              prompts, settings
+    scheduler/                the job queue runner
     security/crypto.ts        AES-256-GCM sealing for refresh tokens
+    send/service.ts           the send path
+    settings/                 the operator-adjustable settings
 drizzle/                      generated SQL migrations
 ```
+
+### The layering rule
+
+`app/` (thin routes) → `lib/` services → `lib/repos` → `lib/clients`. No module
+reaches for `process.env` on its own: everything asks `container.ts`, which is
+the only place the environment is read. That is what makes the whole app
+testable against an in-memory database and a fake provider.
 
 ## Security notes
 
@@ -114,5 +180,15 @@ drizzle/                      generated SQL migrations
   touch SQLite. Losing the key means reconnecting; leaking it means re-issuing
   credentials.
 - `.env.local` and `./data` are gitignored.
-- Every outbound message goes through the policy engine in Phase 1. Bulk and
-  document-driven sends will always require explicit confirmation.
+- Every outbound message goes through the policy engine. Nothing reaches an
+  inbox without passing it.
+- Bulk and document-driven sends always require explicit confirmation, and
+  each recipient gets their own copy rather than a shared one.
+- An auto-reply needs three things at once: an allowlisted sender, a
+  confidence above the floor, and a thread under its reply cap. Miss any one
+  and it becomes a draft instead.
+- Unsubscribing is permanent. A later step cannot put a contact back into a
+  drip sequence.
+- The kill switch routes everything to drafts regardless of policy, so you can
+  stop the app sending without disconnecting Gmail.
+- Every send, hold and block is written to the audit log, with what it cost.
