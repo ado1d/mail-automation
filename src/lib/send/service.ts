@@ -1,0 +1,227 @@
+import { randomUUID } from "node:crypto";
+import type { AppConfig } from "../config";
+import type { MessageSource } from "../db/schema";
+import type { MailProvider, OutboundEmail } from "../mail/types";
+import {
+  evaluateSend,
+  type PolicyDecision,
+  type PolicyReason,
+} from "../policy/evaluate";
+import { normalizeRecipients } from "../policy/recipients";
+import type { AllowlistRepo } from "../repos/allowlist-rules";
+import type { AuditRepo } from "../repos/audit";
+import type { ContactsRepo } from "../repos/contacts";
+import type { MessagesRepo } from "../repos/messages";
+
+/** Local midnight, so "today's cap" matches the operator's day. */
+export function startOfLocalDay(at: Date): Date {
+  return new Date(at.getFullYear(), at.getMonth(), at.getDate());
+}
+
+export interface SendMeta {
+  source: MessageSource;
+  /** The user has explicitly approved this exact message. */
+  confirmed?: boolean;
+  prompt?: string | null;
+  aiModel?: string | null;
+  costCents?: number;
+}
+
+export interface SendResult {
+  messageId: string;
+  decision: PolicyDecision;
+  reasons: PolicyReason[];
+  idempotencyKey: string;
+  gmailMessageId?: string;
+}
+
+export interface SendServiceDeps {
+  config: AppConfig;
+  accountId: string;
+  provider: MailProvider;
+  messages: MessagesRepo;
+  allowlist: AllowlistRepo;
+  contacts: ContactsRepo;
+  audit: AuditRepo;
+  now?: () => Date;
+}
+
+/**
+ * The only path from a composed email to Gmail.
+ *
+ * Responsibilities are deliberately narrow: gather the state the policy engine
+ * needs, ask it, persist the outcome, then send if and only if it said send.
+ * Anything that is not a send is stored as a draft or block with its reasons,
+ * so the approval screen has something to show and the audit log has a record.
+ */
+export function createSendService(deps: SendServiceDeps) {
+  const now = deps.now ?? (() => new Date());
+
+  return {
+    async send(email: OutboundEmail, meta: SendMeta): Promise<SendResult> {
+      const at = now();
+      const since = startOfLocalDay(at);
+      const { valid } = normalizeRecipients([
+        ...email.to,
+        ...(email.cc ?? []),
+        ...(email.bcc ?? []),
+      ]);
+
+      const allowRules = [
+        ...deps.allowlist.activeRules(),
+        ...deps.contacts
+          .list({ allowlistedOnly: true })
+          .map((contact) => ({ pattern: contact.email, mode: "exact" as const })),
+      ];
+
+      const sentToRecipientToday: Record<string, number> = {};
+      for (const address of valid) {
+        sentToRecipientToday[address] = deps.messages.countSentToRecipientSince(
+          deps.accountId,
+          address,
+          since,
+        );
+      }
+
+      const threadReplies =
+        meta.source === "autoreply" && email.threadId
+          ? deps.messages.countSentInThreadSince(
+              deps.accountId,
+              email.threadId,
+              since,
+            )
+          : 0;
+
+      const verdict = evaluateSend(
+        email,
+        {
+          killSwitch: deps.config.killSwitch,
+          maxRecipients: deps.config.limits.maxRecipientsPerMessage,
+          dailyCap: deps.config.limits.dailyEmails,
+          perRecipientCap: deps.config.limits.perRecipientPerDay,
+          allowlist: allowRules,
+          sentToday: deps.messages.countSentSince(deps.accountId, since),
+          sentToRecipientToday,
+          usedIdempotencyKeys: deps.messages.sentKeysSince(deps.accountId, since),
+          autoReplyThreadCap: deps.config.limits.autoRepliesPerThread,
+          threadReplies,
+        },
+        {
+          source: meta.source,
+          confirmed: meta.confirmed,
+          accountId: deps.accountId,
+          now: at,
+        },
+      );
+
+      const reasonCodes = verdict.reasons.map((reason) => reason.code);
+      const base = {
+        accountId: deps.accountId,
+        to: email.to,
+        cc: email.cc,
+        bcc: email.bcc,
+        subject: email.subject,
+        body: email.body,
+        source: meta.source,
+        prompt: meta.prompt,
+        aiModel: meta.aiModel,
+        costCents: meta.costCents,
+        idempotencyKey: verdict.idempotencyKey,
+        id: randomUUID(),
+      };
+
+      if (verdict.decision === "block") {
+        const messageId = deps.messages.upsert({
+          ...base,
+          status: "blocked",
+          blockReason: reasonCodes.join(","),
+        });
+        deps.audit.record({
+          actor: "system",
+          action: "message.blocked",
+          subjectId: messageId,
+          detail: { reasons: reasonCodes, recipients: verdict.recipients },
+        });
+        return {
+          messageId,
+          decision: "block",
+          reasons: verdict.reasons,
+          idempotencyKey: verdict.idempotencyKey,
+        };
+      }
+
+      if (verdict.decision === "draft") {
+        const messageId = deps.messages.upsert({
+          ...base,
+          status: "draft",
+          blockReason: reasonCodes.join(","),
+        });
+        deps.audit.record({
+          actor: "system",
+          action: "message.drafted",
+          subjectId: messageId,
+          detail: { reasons: reasonCodes, recipients: verdict.recipients },
+        });
+        return {
+          messageId,
+          decision: "draft",
+          reasons: verdict.reasons,
+          idempotencyKey: verdict.idempotencyKey,
+        };
+      }
+
+      const messageId = deps.messages.upsert({
+        ...base,
+        status: "sending",
+        blockReason: null,
+      });
+
+      try {
+        const sent = await deps.provider.send(email);
+
+        deps.messages.markSent(messageId, {
+          gmailMessageId: sent.id,
+          gmailThreadId: sent.threadId || email.threadId,
+          sentAt: now(),
+        });
+
+        for (const address of verdict.recipients) {
+          if (deps.contacts.findByEmail(address)) {
+            deps.contacts.touchLastContacted(address, at);
+          }
+        }
+
+        deps.audit.record({
+          actor: "system",
+          action: "message.sent",
+          subjectId: messageId,
+          detail: {
+            recipients: verdict.recipients,
+            gmailMessageId: sent.id,
+            source: meta.source,
+          },
+        });
+
+        return {
+          messageId,
+          decision: "send",
+          reasons: [],
+          idempotencyKey: verdict.idempotencyKey,
+          gmailMessageId: sent.id,
+        };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "unknown error";
+        deps.messages.markHeld(messageId, "failed", reason);
+        deps.audit.record({
+          actor: "system",
+          action: "message.failed",
+          subjectId: messageId,
+          detail: { reason, recipients: verdict.recipients },
+        });
+        throw error;
+      }
+    },
+  };
+}
+
+export type SendService = ReturnType<typeof createSendService>;
