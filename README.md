@@ -9,17 +9,20 @@ The full design lives in
 
 ## Status
 
-**Phase 0 complete — foundation and Gmail connection.**
+**Phase 1 in progress — the safety core and send path are done, the AI composer is next.**
 
 | Phase | Scope | State |
 |-------|-------|-------|
-| 0 | Scaffold, SQLite, OAuth, `MailProvider` | done |
-| 1 | AI composer, policy engine, audit log | next |
+| 0 | Scaffold, SQLite, OAuth, `MailProvider` | built; real-send check waits on OAuth credentials |
+| 1 | Policy engine, send path, audit log | built · composer pending |
 | 2 | Drafts and approval UI | planned |
 | 3 | Inbox watcher and auto-reply | planned |
 | 4 | Document ingestion and bulk send | planned |
 | 5 | Campaigns, drip, digest | planned |
 | 6 | Hardening and coverage | planned |
+
+The policy tests and coverage evidence live in
+[`docs/tdd/phase-1-policy.tdd.md`](docs/tdd/phase-1-policy.tdd.md).
 
 ## Setup
 
