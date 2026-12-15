@@ -26,8 +26,20 @@ export interface CampaignServiceDeps {
   campaigns: CampaignsRepo;
   contacts: ContactsRepo;
   jobs: JobsRepo;
-  writer: EmailWriter;
-  send: SendService;
+  /**
+   * The model that writes each step.
+   *
+   * Built on demand: setting a campaign up does not need a model, so a
+   * missing API key must not stop the operator from planning a sequence.
+   */
+  writer?: () => EmailWriter;
+  /**
+   * The send path.
+   *
+   * Built on demand: a campaign needs a connected account to send, but not
+   * to be planned.
+   */
+  send?: () => SendService;
   audit: AuditRepo;
   now?: () => Date;
 }
@@ -202,7 +214,7 @@ export function createCampaignService(deps: CampaignServiceDeps) {
     const [step] = steps;
     if (!step) throw new Error("the campaign has no steps");
 
-    const drafts = await deps.writer.generate({
+    const drafts = await deps.writer!().generate({
       prompt: step.template,
       grounding: {
         contact: { name: contact.name, email: contact.email },
@@ -218,7 +230,7 @@ export function createCampaignService(deps: CampaignServiceDeps) {
       body: draft.draft.body,
     };
 
-    const result = await deps.send.send(email, {
+    const result = await deps.send!().send(email, {
       source: "campaign",
       prompt: step.template,
       aiModel: draft.model,

@@ -24,8 +24,22 @@ export interface SchedulerDeps {
   jobs: JobsRepo;
   campaigns: CampaignsRepo;
   contacts: ContactsRepo;
-  writer: EmailWriter;
-  send: SendService;
+  /**
+   * The model that writes a campaign step or a digest.
+   *
+   * Built on demand: an empty queue needs no model, so a missing API key
+   * must not stop the scheduler from running at all.
+   */
+  writer?: () => EmailWriter;
+  /** The send path. Built on demand, for the same reason. */
+  send?: () => SendService;
+  /**
+   * Turns due enrolments into jobs.
+   *
+   * Called at the top of every tick: a campaign step becomes work only once
+   * somebody queues it, and the tick is the thing that runs.
+   */
+  queueDue?: () => number;
   audit: AuditRepo;
   /** The address the daily digest goes to. */
   selfAddress: string;
@@ -55,6 +69,10 @@ export function createScheduler(deps: SchedulerDeps) {
 
     // A job left running by a process that died goes back in the queue.
     deps.jobs.recoverStale();
+
+    // Enrolments that are due become jobs before the queue is read, so a
+    // campaign step is never left waiting for someone to queue it by hand.
+    deps.queueDue?.();
 
     const due = deps.jobs.due(now(), 50);
 
@@ -139,7 +157,7 @@ export function createScheduler(deps: SchedulerDeps) {
     const [step] = steps;
     if (!step) throw new Error("the campaign has no steps");
 
-    const drafts = await deps.writer.generate({
+    const drafts = await deps.writer!().generate({
       prompt: step.template,
       grounding: {
         contact: { name: contact.name, email: contact.email },
@@ -155,7 +173,7 @@ export function createScheduler(deps: SchedulerDeps) {
       body: draft.draft.body,
     };
 
-    const result = await deps.send.send(email, {
+    const result = await deps.send!().send(email, {
       source: "campaign",
       prompt: step.template,
       aiModel: draft.model,
@@ -186,7 +204,7 @@ export function createScheduler(deps: SchedulerDeps) {
     const recipient = String(payload.to ?? deps.selfAddress);
     if (!recipient) throw new Error("the digest needs an address to go to");
 
-    const drafts = await deps.writer.generate({
+    const drafts = await deps.writer!().generate({
       prompt:
         "Summarise today's mail: what needs a reply, what is waiting for approval, and what went out. Keep it under 200 words.",
     });
@@ -200,7 +218,7 @@ export function createScheduler(deps: SchedulerDeps) {
       body: draft.draft.body,
     };
 
-    const result = await deps.send.send(email, {
+    const result = await deps.send!().send(email, {
       source: "digest",
       prompt: "Daily digest",
       aiModel: draft.model,

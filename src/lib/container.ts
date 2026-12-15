@@ -263,8 +263,8 @@ export function getCampaignService(): CampaignService {
     campaigns: container.campaigns,
     contacts: container.contacts,
     jobs: container.jobs,
-    writer: getEmailWriter(),
-    send: getSendService(),
+    writer: () => getEmailWriter(),
+    send: () => getSendService(),
     audit: container.audit,
   });
 }

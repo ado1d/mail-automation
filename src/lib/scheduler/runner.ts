@@ -1,4 +1,9 @@
-import { getContainer, getEmailWriter, getSendService } from "../container";
+import {
+  getCampaignService,
+  getContainer,
+  getEmailWriter,
+  getSendService,
+} from "../container";
 import { createScheduler, type Scheduler } from "./service";
 import { createLogger } from "../logging/logger";
 
@@ -23,8 +28,9 @@ export function getScheduler(): Scheduler {
       jobs: container.jobs,
       campaigns: container.campaigns,
       contacts: container.contacts,
-      writer: getEmailWriter(),
-      send: getSendService(),
+      writer: () => getEmailWriter(),
+      send: () => getSendService(),
+      queueDue: () => getCampaignService().queueDue(),
       audit: container.audit,
       selfAddress: account?.email ?? "",
     });

@@ -76,8 +76,8 @@ function build(overrides: { send?: SendService } = {}) {
     campaigns,
     contacts,
     jobs,
-    writer,
-    send,
+    writer: () => writer,
+    send: () => send,
     audit,
     now: () => NOW,
   });
@@ -86,6 +86,33 @@ function build(overrides: { send?: SendService } = {}) {
 }
 
 describe("campaign service", () => {
+  it("does not need a model to plan a campaign", () => {
+    const jobs = createJobsRepo(handle.db);
+    const campaigns = createCampaignsRepo(handle.db);
+    const contacts = createContactsRepo(handle.db);
+
+    // No writer at all: planning a sequence needs no model, so a missing
+    // API key must not stop the operator from setting one up.
+    const service = createCampaignService({
+      config,
+      campaigns,
+      contacts,
+      jobs,
+      send: () => sendFake(),
+      audit: createAuditRepo(handle.db),
+      now: () => NOW,
+    });
+
+    const id = service.create({
+      id: "camp-1",
+      name: "October",
+      steps: [{ id: "s1", stepNo: 1, template: "First" }],
+    });
+
+    expect(id).toBe("camp-1");
+    expect(campaigns.steps("camp-1")).toHaveLength(1);
+  });
+
   it("creates a campaign with its steps", () => {
     const { service, campaigns } = build();
 

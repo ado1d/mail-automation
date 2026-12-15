@@ -69,7 +69,13 @@ function dueAt() {
   return new Date(Date.now() - 60 * 60 * 1000);
 }
 
-function build(overrides: { writer?: EmailWriter; send?: SendService } = {}) {
+function build(
+  overrides: {
+    writer?: EmailWriter;
+    send?: SendService;
+    queueDue?: () => number;
+  } = {},
+) {
   const jobs = createJobsRepo(handle.db);
   const campaigns = createCampaignsRepo(handle.db);
   const contacts = createContactsRepo(handle.db);
@@ -85,8 +91,9 @@ function build(overrides: { writer?: EmailWriter; send?: SendService } = {}) {
     jobs,
     campaigns,
     contacts,
-    writer,
-    send,
+    writer: () => writer,
+    send: () => send,
+    queueDue: overrides.queueDue,
     audit,
     selfAddress: "me@acme.com",
     now: () => NOW,
@@ -96,6 +103,29 @@ function build(overrides: { writer?: EmailWriter; send?: SendService } = {}) {
 }
 
 describe("scheduler service", () => {
+  it("queues due enrolments before it reads the queue", async () => {
+    const jobs = createJobsRepo(handle.db);
+
+    const { scheduler } = build({
+      queueDue: () => {
+        jobs.enqueue({
+          id: "j-queued",
+          kind: "digest",
+          payload: { to: "me@acme.com" },
+          runAt: dueAt(),
+        });
+        return 1;
+      },
+    });
+
+    const outcome = await scheduler.tick();
+
+    // The job the queueing step created is picked up in the same pass,
+    // rather than waiting for the next tick.
+    expect(outcome.ran).toBe(1);
+    expect(jobs.get("j-queued")?.status).toBe("done");
+  });
+
   it("runs a due job and marks it done", async () => {
     const { scheduler, jobs } = build();
     jobs.enqueue({
