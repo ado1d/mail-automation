@@ -41,6 +41,10 @@ yarn-error.log*
 .env*
 !.env.example
 
+# OAuth client secrets and other local credentials
+/.secrets/
+*client_secret*.json
+
 # local data (sqlite)
 /data
 
