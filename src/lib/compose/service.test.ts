@@ -80,7 +80,11 @@ describe("compose service — generate", () => {
   });
 
   it("clamps variations to the configured maximum", async () => {
-    const generate = vi.fn(async (_request: ComposeRequest) => [draft()]);
+    let captured: ComposeRequest | undefined;
+    const generate = vi.fn(async (request: ComposeRequest) => {
+      captured = request;
+      return [draft()];
+    });
     const service = createComposeService({
       writer: writer({ generate }),
       audit,
@@ -88,17 +92,24 @@ describe("compose service — generate", () => {
     });
 
     await service.generate({ prompt: "x", variations: 9 });
-    expect(generate.mock.calls[0][0].variations).toBe(2);
+    expect(captured?.variations).toBe(2);
   });
 
   it("passes the reply flag through", async () => {
+    let captured:
+      | { request: ComposeRequest; options: { isReply?: boolean } }
+      | undefined;
     const generate = vi.fn(
-      async (_request: ComposeRequest, _options?: { isReply?: boolean }) => [draft()],
+      async (request: ComposeRequest, options: { isReply?: boolean }) => {
+        captured = { request, options };
+        return [draft()];
+      },
     );
     const service = createComposeService({ writer: writer({ generate }), audit });
 
     await service.generate({ prompt: "reply" }, { isReply: true });
-    expect(generate.mock.calls[0][1]).toEqual({ isReply: true });
+    expect(captured?.request.prompt).toBe("reply");
+    expect(captured?.options).toEqual({ isReply: true });
   });
 
   it("audits the generation with model, cost and prompt but not the body", async () => {

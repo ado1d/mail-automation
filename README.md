@@ -22,7 +22,9 @@ The full design lives in
 | 6 | Rate limiting, logging, coverage thresholds | built |
 
 The policy tests and coverage evidence live in
-[`docs/tdd/phase-1-policy.tdd.md`](docs/tdd/phase-1-policy.tdd.md).
+[`docs/tdd/phase-1-policy.tdd.md`](docs/tdd/phase-1-policy.tdd.md). The composer,
+document upload and browser-suite evidence live in
+[`docs/tdd/composer-documents-e2e.tdd.md`](docs/tdd/composer-documents-e2e.tdd.md).
 
 ### What each part does
 
@@ -110,10 +112,16 @@ If you change it, update `GOOGLE_REDIRECT_URI` and the Google client together.
 | `npm start` | Production server on port 3100 |
 | `npm test` | Unit tests (Vitest) |
 | `npm run test:coverage` | Tests with coverage |
+| `npm run test:e2e` | Browser tests (Playwright, needs the dev server on 3100) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
 | `npm run verify` | typecheck + lint + tests |
 | `npm run db:generate` | Generate a Drizzle migration from the schema |
+
+The browser suite reads `/api/health` first, so it asserts against whatever your
+`.env.local` reports instead of expecting a blank install. Paths that cost money
+or touch Gmail are opt-in: `E2E_LIVE_AI=1` allows real model calls,
+`E2E_ALLOW_SEND=1` allows a real send. Without them those tests are skipped.
 
 ## Layout
 

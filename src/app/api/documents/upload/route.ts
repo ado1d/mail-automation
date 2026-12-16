@@ -28,7 +28,18 @@ export async function POST(request: Request): Promise<Response> {
     );
     if (!limit.allowed) return rateLimitResponse(limit);
 
-    const form = await request.formData();
+    // A body that is not multipart makes `formData()` throw; that is a bad
+    // request, not a server fault, so answer 400 instead of 500.
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return Response.json(
+        { error: "Attach a file in the `file` field." },
+        { status: 400 },
+      );
+    }
+
     const file = form.get("file");
 
     if (!(file instanceof File)) {

@@ -26,8 +26,8 @@ export class HomePage {
   }
 
   async goto() {
-    await this.page.goto('/');
-    await this.page.waitForLoadState('networkidle');
+    await this.page.goto('/', { waitUntil: 'domcontentloaded' });
+    await this.expectPageLoaded();
   }
 
   async expectPageLoaded() {
@@ -37,11 +37,9 @@ export class HomePage {
 
   async clickSettings() {
     await this.settingsCard.click();
-    await this.page.waitForLoadState('networkidle');
   }
 
   async clickComposer() {
     await this.composerCard.click();
-    await this.page.waitForLoadState('networkidle');
   }
 }

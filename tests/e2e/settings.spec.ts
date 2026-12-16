@@ -1,10 +1,13 @@
 import { test, expect } from '@playwright/test';
 import { SettingsPage } from './pages/SettingsPage';
+import { readHealth, type Health } from './support/health';
 
 test.describe('Feature: Settings Page', () => {
   let settingsPage: SettingsPage;
+  let health: Health;
 
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, request }) => {
+    health = await readHealth(request);
     settingsPage = new SettingsPage(page);
     await settingsPage.goto();
   });
@@ -15,18 +18,39 @@ test.describe('Feature: Settings Page', () => {
     await expect(page).toHaveURL('/settings');
   });
 
-  test('should show Google credentials not configured when no OAuth creds', async () => {
-    // Without GOOGLE_CLIENT_ID/SECRET, the page shows the not-configured state
-    await settingsPage.expectGoogleNotConfigured();
+  test('should show the Google configuration state the server reports', async () => {
+    if (health.googleConfigured) {
+      await expect(settingsPage.googleNotConfiguredSection).toHaveCount(0);
+    } else {
+      await expect(settingsPage.googleNotConfiguredSection).toBeVisible();
+    }
   });
 
-  test('should have a back link to home', async ({ page }) => {
+  test('should show the connected account, or the prompt to connect one', async () => {
+    if (!health.googleConfigured) {
+      await expect(settingsPage.googleNotConfiguredSection).toBeVisible();
+      return;
+    }
+
+    if (health.accounts === 0) {
+      await expect(settingsPage.noAccountSection).toBeVisible();
+      await expect(settingsPage.connectGmailLink).toBeVisible();
+      return;
+    }
+
+    await expect(settingsPage.connectedAccountSection).toBeVisible();
+    await expect(settingsPage.reconnectLink).toBeVisible();
+  });
+
+  test('should have a back link to home', async () => {
     await expect(settingsPage.backLink).toHaveAttribute('href', '/');
     await expect(settingsPage.backLink).toBeVisible();
   });
 
-  test('should show Connect Gmail button when no account connected', async () => {
-    await settingsPage.expectNoAccountConnected();
+  test('should show the auto-reply controls', async ({ page }) => {
+    await expect(
+      page.getByRole('heading', { name: /Auto-reply/i }),
+    ).toBeVisible();
   });
 
   test.afterEach(async ({ page }, testInfo) => {

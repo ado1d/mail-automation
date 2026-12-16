@@ -55,8 +55,13 @@ export function detectKind(bytes: Buffer): DocumentKind | null {
 function isDocx(bytes: Buffer): boolean {
   // The marker is stored uncompressed in the local file header of the first
   // entry, so a byte scan is enough and far cheaper than reading the archive.
+  // Word writes `word/document.xml`; ZIP writers on Windows (PowerShell's
+  // Compress-Archive, for one) use a backslash, so accept both.
   const head = bytes.subarray(0, Math.min(bytes.length, 8_192));
-  return head.includes(Buffer.from("word/document.xml", "ascii"));
+  return (
+    head.includes(Buffer.from("word/document.xml", "ascii")) ||
+    head.includes(Buffer.from("word\\document.xml", "ascii"))
+  );
 }
 
 /**

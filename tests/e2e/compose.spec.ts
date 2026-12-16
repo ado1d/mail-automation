@@ -1,10 +1,13 @@
 import { test, expect } from '@playwright/test';
 import { ComposePage } from './pages/ComposePage';
+import { readHealth, type Health } from './support/health';
 
 test.describe('Feature: Composer Page', () => {
   let composePage: ComposePage;
+  let health: Health;
 
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, request }) => {
+    health = await readHealth(request);
     composePage = new ComposePage(page);
     await composePage.goto();
   });
@@ -23,9 +26,14 @@ test.describe('Feature: Composer Page', () => {
     await expect(composePage.generateButton).toBeVisible();
   });
 
-  test('should show Generate button disabled when AI not configured', async () => {
-    // Without OPENAI_API_KEY, the Generate button should be disabled
-    await expect(composePage.isGenerateDisabled()).resolves.toBeTruthy();
+  test('should reflect whether the assistant is configured', async () => {
+    if (health.aiConfigured) {
+      await expect(composePage.generateButton).toBeEnabled();
+      await expect(composePage.aiNotConfiguredNotice).toHaveCount(0);
+    } else {
+      await expect(composePage.generateButton).toBeDisabled();
+      await expect(composePage.aiNotConfiguredNotice).toBeVisible();
+    }
   });
 
   test('should show Save button disabled when template name is empty', async () => {
@@ -53,10 +61,10 @@ test.describe('Feature: Composer Page', () => {
   test('should navigate back to home from composer', async ({ page }) => {
     // Act
     await composePage.backLink.click();
-    await page.waitForLoadState('networkidle');
 
-    // Assert
-    await expect(page).toHaveURL('/');
+    // Assert - a client-side route change commits the URL once the destination
+    // has rendered, which can take a moment on a cold dev server.
+    await expect(page).toHaveURL('/', { timeout: 30_000 });
     await expect(page.getByRole('heading', { name: 'Your inbox, on autopilot' })).toBeVisible();
   });
 

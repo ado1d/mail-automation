@@ -1,18 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { docxBytes, pdfBytes } from "../../../tests/fixtures/documents";
 import { detectKind, DocumentParseError, parseDocument } from "./parse";
-
-function pdfBytes(text = "Hello Acme"): Buffer {
-  // A minimal one-page PDF whose content stream carries the text.
-  const content = `BT /F1 12 Tf 20 100 Td (${text}) Tj ET`;
-  return Buffer.from(
-    `%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n` +
-      `2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n` +
-      `3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>endobj\n` +
-      `4 0 obj<</Length ${content.length}>>stream\n${content}\nendstream endobj\n` +
-      `5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n` +
-      `trailer<</Root 1 0 R>>`,
-  );
-}
 
 describe("detectKind", () => {
   it("recognises a PDF by its magic bytes", () => {
@@ -23,6 +11,16 @@ describe("detectKind", () => {
     const docx = Buffer.concat([
       Buffer.from([0x50, 0x4b, 0x03, 0x04]),
       Buffer.from("word/document.xml"),
+      Buffer.from("padding"),
+    ]);
+
+    expect(detectKind(docx)).toBe("docx");
+  });
+
+  it("recognises a DOCX whose ZIP uses backslash separators", () => {
+    const docx = Buffer.concat([
+      Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+      Buffer.from("word\\document.xml"),
       Buffer.from("padding"),
     ]);
 
@@ -61,6 +59,16 @@ describe("parseDocument", () => {
 
     expect(result.kind).toBe("pdf");
     expect(result.text).toContain("Invoice 42");
+  });
+
+  it("reads the text out of a Word document", async () => {
+    const result = await parseDocument({
+      bytes: docxBytes("Invoice 42 is due Friday."),
+      filename: "invoice.docx",
+    });
+
+    expect(result.kind).toBe("docx");
+    expect(result.text).toContain("Invoice 42 is due Friday.");
   });
 
   it("reads a plain-text file", async () => {

@@ -1,4 +1,5 @@
 import { Page, Locator, expect } from '@playwright/test';
+import { waitForHydration } from '../support/hydration';
 
 export class ComposePage {
   readonly page: Page;
@@ -11,8 +12,9 @@ export class ComposePage {
   readonly toneSelect: Locator;
   readonly lengthSelect: Locator;
   readonly variationsSelect: Locator;
-    readonly signOffInput: Locator;
+  readonly signOffInput: Locator;
   readonly generateButton: Locator;
+  readonly aiNotConfiguredNotice: Locator;
 
   // Saved prompts section
   readonly savedPromptsHeading: Locator;
@@ -27,7 +29,7 @@ export class ComposePage {
   readonly bodyTextarea: Locator;
   readonly refineInput: Locator;
   readonly refineButton: Locator;
-    readonly sendButton: Locator;
+  readonly sendButton: Locator;
 
   // Messages
   readonly errorMessage: Locator;
@@ -46,9 +48,12 @@ export class ComposePage {
     this.variationsSelect = page.locator('#variations');
     this.signOffInput = page.locator('#signOff');
     this.generateButton = page.getByRole('button', { name: 'Generate' });
+    this.aiNotConfiguredNotice = page.locator('text=/OPENAI_API_KEY is not set/');
     this.savedPromptsHeading = page.getByRole('heading', { name: 'Saved prompts' });
     this.templateNameInput = page.locator('#templateName');
-    this.saveTemplateButton = page.getByRole('button', { name: 'Save current prompt' });
+    this.saveTemplateButton = page.getByRole('button', {
+      name: 'Save current prompt',
+    });
     this.draftVersionButtons = page.locator('button[role="tab"]');
     this.toInput = page.locator('#to');
     this.ccInput = page.locator('#cc');
@@ -56,16 +61,21 @@ export class ComposePage {
     this.bodyTextarea = page.locator('#body');
     this.refineInput = page.locator('#refine');
     this.refineButton = page.getByRole('button', { name: 'Revise' });
-    this.sendButton = page.getByRole('button', { name: 'Send' });
+    this.sendButton = page.getByRole('button', { name: 'Send', exact: true });
     this.errorMessage = page.locator('.bg-red-50');
     // Notice message appears in a paragraph with border-neutral-200, distinct from section borders
     this.noticeMessage = page.locator('p.border-neutral-200');
-    this.sendResultSection = page.locator('text=/Sent|Held as a draft|Blocked/');
+    this.sendResultSection = page.locator('h2:text-is("Sent"), h2:text-is("Held as a draft"), h2:text-is("Blocked")');
   }
 
   async goto() {
-    await this.page.goto('/compose');
-    await this.page.waitForLoadState('networkidle');
+    // Turbopack compiles on demand, so "networkidle" can outlast a slow first
+    // compile. Wait for the target element instead: it is the real signal that
+    // the page is interactive.
+    await this.page.goto('/compose', { waitUntil: 'domcontentloaded' });
+    await expect(this.promptTextarea).toBeVisible();
+    // Typing before React hydrates would not update the component's state.
+    await waitForHydration(this.page, '#prompt');
   }
 
   async expectPageLoaded() {
@@ -95,19 +105,13 @@ export class ComposePage {
   }
 
   async clickGenerate() {
-    // Generate button may be disabled if AI is not configured
-    const isDisabled = await this.generateButton.isDisabled().catch(() => true);
-    if (!isDisabled) {
-      await this.generateButton.click();
-    }
+    await expect(this.generateButton).toBeEnabled();
+    await this.generateButton.click();
   }
 
   async clickSaveTemplate() {
-    // Save button may be disabled if template name or prompt is empty
-    const isDisabled = await this.saveTemplateButton.isDisabled().catch(() => true);
-    if (!isDisabled) {
-      await this.saveTemplateButton.click();
-    }
+    await expect(this.saveTemplateButton).toBeEnabled();
+    await this.saveTemplateButton.click();
   }
 
   async fillTemplateName(name: string) {
@@ -115,6 +119,7 @@ export class ComposePage {
   }
 
   async clickSend() {
+    await expect(this.sendButton).toBeEnabled();
     await this.sendButton.click();
   }
 
@@ -147,6 +152,6 @@ export class ComposePage {
   }
 
   async expectSendResultVisible() {
-    await expect(this.sendResultSection).toBeVisible();
+    await expect(this.sendResultSection.first()).toBeVisible();
   }
 }

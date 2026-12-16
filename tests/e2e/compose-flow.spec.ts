@@ -1,69 +1,63 @@
 import { test, expect } from '@playwright/test';
 import { ComposePage } from './pages/ComposePage';
+import { liveAiEnabled, readHealth, type Health } from './support/health';
 
 test.describe('Feature: Complete Compose Flow', () => {
   let composePage: ComposePage;
+  let health: Health;
 
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, request }) => {
+    health = await readHealth(request);
     composePage = new ComposePage(page);
     await composePage.goto();
   });
 
-  test('should complete full email compose and send flow', async ({ page }) => {
+  test('should accept a filled-in prompt and keep the send controls hidden until a draft exists', async () => {
     // Arrange: Fill in the prompt and settings
     await composePage.fillPrompt('Follow up with Sam about invoice 42, due Friday');
     await composePage.selectTone('warm');
     await composePage.selectLength('short');
     await composePage.fillSignOff('— Sam');
 
-    // Act: Generate the draft (only if AI is configured)
-    const generateDisabled = await composePage.isGenerateDisabled();
+    // Assert: nothing that can send is on screen before a draft exists
+    await expect(composePage.promptTextarea).toHaveValue(
+      'Follow up with Sam about invoice 42, due Friday',
+    );
+    await expect(composePage.toneSelect).toHaveValue('warm');
+    await expect(composePage.lengthSelect).toHaveValue('short');
+    await expect(composePage.bodyTextarea).toHaveCount(0);
+    await expect(composePage.sendButton).toHaveCount(0);
+  });
 
-    if (!generateDisabled) {
-      await composePage.clickGenerate();
+  test('should save a template and show it in the picker', async ({ request }) => {
+    const name = `E2E template ${Date.now()}`;
 
-      // Assert: Draft should be generated
-      const hasNotice = await composePage.noticeMessage.isVisible().catch(() => false);
-      const hasError = await composePage.errorMessage.isVisible().catch(() => false);
-      expect(hasNotice || hasError).toBeTruthy();
+    try {
+      // Arrange
+      await composePage.fillPrompt('Follow up with Sam about invoice 42');
+      await composePage.selectTone('warm');
+      await composePage.selectLength('short');
+      await composePage.fillTemplateName(name);
 
-      // If drafts were generated, fill in recipient and send
-      if (await composePage.bodyTextarea.isVisible()) {
-        await composePage.fillTo('sam@example.com');
-        await composePage.fillSubject('Follow up on invoice 42');
-        await composePage.fillBody('Hi Sam, just checking on invoice 42.');
+      // Act
+      await composePage.clickSaveTemplate();
 
-        // Act: Send the email
-        await composePage.clickSend();
+      // Assert - the saved template shows up as a button in the picker
+      await expect(composePage.savedPromptsHeading).toBeVisible();
+      await expect(
+        composePage.page.getByRole('button', { name, exact: true }),
+      ).toBeVisible();
+    } finally {
+      // Do not leave test data in the operator's database.
+      const listed = await request.get('/api/prompts');
+      const body = (await listed.json()) as { prompts: Array<{ id: string; name: string }> };
 
-        // Assert: Send result should be visible
-        await composePage.expectSendResultVisible();
+      for (const prompt of body.prompts) {
+        if (prompt.name === name) {
+          await request.delete(`/api/prompts/${prompt.id}`);
+        }
       }
-    } else {
-      // AI not configured - Generate should be disabled
-      await expect(composePage.isGenerateDisabled()).resolves.toBeTruthy();
     }
-  });
-
-  test('should show Generate button disabled when AI not configured', async () => {
-    await expect(composePage.isGenerateDisabled()).resolves.toBeTruthy();
-  });
-
-  test('should save a template', async () => {
-    // Arrange
-    await composePage.fillPrompt('Follow up with Sam about invoice 42');
-    await composePage.selectTone('warm');
-    await composePage.selectLength('short');
-    await composePage.fillTemplateName('Invoice Follow-up');
-
-    // Act - save button is enabled when prompt + name are filled (doesn't depend on AI)
-    await composePage.clickSaveTemplate();
-
-    // Assert - should show notice, saved prompts section, or error message
-    const hasNotice = await composePage.noticeMessage.isVisible().catch(() => false);
-    const hasSavedHeading = await composePage.savedPromptsHeading.isVisible().catch(() => false);
-    const hasError = await composePage.errorMessage.isVisible().catch(() => false);
-    expect(hasNotice || hasSavedHeading || hasError).toBeTruthy();
   });
 
   test('should disable save button when template name is empty', async () => {
@@ -74,28 +68,49 @@ test.describe('Feature: Complete Compose Flow', () => {
     await expect(composePage.isSaveDisabled()).resolves.toBeTruthy();
   });
 
-  test('should show all tone and length options', async () => {
-    // Assert tone options
-    await expect(composePage.toneSelect).toContainText('Neutral');
-    await expect(composePage.toneSelect).toContainText('Warm');
-    await expect(composePage.toneSelect).toContainText('Formal');
-    await expect(composePage.toneSelect).toContainText('Direct');
-    await expect(composePage.toneSelect).toContainText('Apologetic');
+  test('should generate three versions when the assistant is configured', async () => {
+    test.skip(!health.aiConfigured, 'OPENAI_API_KEY is not configured');
+    test.skip(!liveAiEnabled(), 'set E2E_LIVE_AI=1 to spend tokens on a live draft');
 
-    // Assert length options
-    await expect(composePage.lengthSelect).toContainText('Short');
-    await expect(composePage.lengthSelect).toContainText('Medium');
-    await expect(composePage.lengthSelect).toContainText('Detailed');
+    // Arrange
+    await composePage.fillPrompt(
+      'Follow up with Sam about invoice 42, due Friday. Keep it short and friendly.',
+    );
+    await composePage.selectTone('warm');
+    await composePage.selectLength('short');
+    await composePage.selectVariations(3);
+
+    // Act
+    await composePage.clickGenerate();
+
+    // Assert - a draft section with the version tabs appears
+    await expect(composePage.bodyTextarea).toBeVisible({ timeout: 60_000 });
+    await expect(composePage.draftVersionButtons).toHaveCount(3);
+    await expect(composePage.sendButton).toBeVisible();
   });
 
-  test('should navigate back to home from composer', async ({ page }) => {
-    // Act
-    await composePage.backLink.click();
-    await page.waitForLoadState('networkidle');
+  test('should hold a send to an address that is not allowlisted', async () => {
+    test.skip(!health.aiConfigured, 'OPENAI_API_KEY is not configured');
+    test.skip(!liveAiEnabled(), 'set E2E_LIVE_AI=1 to spend tokens on a live draft');
+    test.skip(
+      process.env.E2E_ALLOW_SEND !== '1',
+      'sending is a real side effect; set E2E_ALLOW_SEND=1 to allow it',
+    );
+
+    // Arrange
+    await composePage.fillPrompt('Say hello to the test inbox.');
+    await composePage.clickGenerate();
+    await expect(composePage.bodyTextarea).toBeVisible({ timeout: 60_000 });
+
+    // Act - an address that is not on the allowlist must be held, not sent
+    await composePage.fillTo('not-allowlisted@example.com');
+    await composePage.fillSubject('E2E allowlist check');
+    await composePage.clickSend();
 
     // Assert
-    await expect(page).toHaveURL('/');
-    await expect(page.getByRole('heading', { name: 'Your inbox, on autopilot' })).toBeVisible();
+    await expect(
+      composePage.page.getByRole('heading', { name: 'Held as a draft' }),
+    ).toBeVisible({ timeout: 30_000 });
   });
 
   test.afterEach(async ({ page }, testInfo) => {
