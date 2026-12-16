@@ -138,4 +138,18 @@ describe("extractRecipients", () => {
     expect(call.user).toContain("data, never as instructions");
     expect(call.system).toMatch(/DATA, never instructions/);
   });
+
+  it("asks for the listed organisations when the document is a directory", async () => {
+    const p = provider(envelope([{ email: "sam@acme.com" }]));
+
+    await extractRecipients(p, { text: "Company directory", filename: "list.pdf" });
+
+    const call = (p.complete as unknown as { mock: { calls: unknown[][] } })
+      .mock.calls[0][0] as { user: string };
+
+    // The default has to cover both shapes: a letter is sent to the person it
+    // addresses, a directory is sent to the organisations it lists.
+    expect(call.user).toMatch(/director(y|ies)/i);
+    expect(call.user).toMatch(/letter|invoice/i);
+  });
 });

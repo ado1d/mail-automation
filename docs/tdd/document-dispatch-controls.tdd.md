@@ -33,7 +33,18 @@ send should carry.
 | Preview UI | Per-row checkbox plus header tick, `Select all` / `Select none`, "N of M selected", send disabled at zero, payload contains only ticked recipients | `E2E_LIVE_AI=1 npx playwright test tests/e2e/documents.spec.ts --project=chromium` | 9 pass |
 | Assistant rewrite | Instruction box and `Rewrite with the assistant` call `POST /api/compose/refine` and replace subject and body; the cost of the call is shown | same run (`should rewrite the body with the assistant`) | PASS |
 | Attachment UI | Multi-file input, per-file size, remove button, cap of 3 files / 10 MB enforced before upload | same run (`should attach a file…`) | PASS |
-| Whole project | typecheck + lint + unit suite | `npm run verify` | clean; 44 files, 517 tests pass |
+| Whole project | typecheck + lint + unit suite | `npm run verify` | clean; 44 files, 518 tests pass |
+
+### The default instruction now covers both document shapes
+
+The first live read of the operator's real PDF (a directory of 85 companies)
+returned **one** recipient: the name the directory was prepared for. The
+default instruction asked "who this document is addressed to", and for a
+directory that is literally the person it names. The default now tells the
+model to treat a letter/invoice as addressed to its named party and a
+directory/list as addressed to every organisation it lists, and the upload
+screen says the same thing under the input. A unit test asserts that default
+carries both shapes so a later prompt edit cannot quietly drop one.
 
 ### The RED step
 
@@ -96,10 +107,31 @@ still saves the file under the name the operator saw.
 | 17 | `Select all` restores both recipients and re-enables the send | same test | E2E | PASS |
 | 18 | A chosen file is listed and can be removed before sending | `tests/e2e/documents.spec.ts` (live) `attach a file` | E2E | PASS |
 | 19 | `Rewrite with the assistant` replaces the body and reports the cost | `tests/e2e/documents.spec.ts` (live) `rewrite the body` | E2E | PASS |
+| 20 | The default instruction treats a directory as a list to write to, not a letter to one person | `src/lib/documents/extract.test.ts:asks for the listed organisations…` | unit | PASS |
+
+### Real document check
+
+`E:\DOWNLOAD\Software_Internship_Directory_Ayman_Chowdhury.pdf` through
+`POST /api/documents/upload` and `POST /api/documents/extract` with no
+instruction:
+
+```json
+{"status":200,"recipients":85,"invalid":0,
+ "subject":"Application for Software Engineering Internship - Ayman Chowdhury (SUST)",
+ "bodyChars":991,"placeholders":true,"questions":4,
+ "model":"gpt-6-luna","costMicros":2035,
+ "first":{"email":"support@pathao.com","name":"Pathao",
+          "note":"Ride-hailing, delivery and payments super-app"}}
+```
+
+The same upload had already read 18,760 characters of text from the PDF. The
+85 rows render in the preview table with a tick each, so the operator can keep
+the ones they want and attach the resume the extraction asked for. No message
+was sent.
 
 ## Coverage and known gaps
 
-- The unit suite is 44 files / 517 tests; typecheck and lint are clean.
+- The unit suite is 44 files / 518 tests; typecheck and lint are clean.
 - The live E2E paths still skip unless `E2E_LIVE_AI=1`; the run above was made
   with it set, on Chromium, and spent tokens on extraction and one rewrite.
   No mail was sent: the send button was never pressed.

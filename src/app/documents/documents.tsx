@@ -659,9 +659,14 @@ export function Documents({ connected }: { connected: boolean }) {
             <input
               value={instruction}
               onChange={(event) => setInstruction(event.target.value)}
-              placeholder="e.g. tell them the invoice is due on Friday"
+              placeholder="e.g. write to every company in the directory about internship applications"
               className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
             />
+            <span className="mt-1 block text-xs text-neutral-500">
+              A letter or invoice goes to the person it names. A directory or
+              list goes to every organisation it lists — say so here if it does
+              not.
+            </span>
           </label>
 
           <button

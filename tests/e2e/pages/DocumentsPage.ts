@@ -47,7 +47,7 @@ export class DocumentsPage {
     // "Read note.txt (42 characters)."
     this.uploadSummary = page.locator('p', { hasText: /\(\d+ characters\)/ });
     this.instructionInput = page.getByPlaceholder(
-      /tell them the invoice is due/i,
+      /write to every company in the directory/i,
     );
 
     this.confirmHeading = page.getByRole('heading', {
