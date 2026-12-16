@@ -2,6 +2,7 @@ import { z } from "zod";
 import { fieldErrors } from "../compose/request";
 import { EmailValidationError } from "../compose/email-builder";
 import { createLogger } from "../logging/logger";
+import { MailAuthError, MailProviderError } from "../mail/types";
 
 const logger = createLogger("api");
 
@@ -47,6 +48,18 @@ export function handleRouteError(error: unknown, context: string): Response {
 
   if (error instanceof EmailValidationError) {
     return unprocessable({ error: error.message, issues: error.issues });
+  }
+
+  // The provider's own credentials are dead: the operator can fix it by
+  // reconnecting Gmail, so the response says so instead of a generic 500.
+  if (error instanceof MailAuthError) {
+    return unavailable({ error: "Reconnect Gmail in Settings, then try again." });
+  }
+
+  // A provider rejection is not a server fault: Gmail answered and refused
+  // the message, so the draft is kept and the message is the useful part.
+  if (error instanceof MailProviderError) {
+    return Response.json({ error: error.message }, { status: 502 });
   }
 
   const message = error instanceof Error ? error.message : "unknown error";

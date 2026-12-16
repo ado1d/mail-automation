@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createGmailProvider, type GmailApi } from "./gmail";
+import { MailAuthError, MailConfigError, MailProviderError } from "./types";
 
 function fakeGmail(overrides: Partial<GmailApi["users"]> = {}): GmailApi {
   return {
@@ -117,5 +118,141 @@ describe("GmailProvider", () => {
       from: "owner@gmail.com",
     });
     await expect(provider.getProfile()).rejects.toThrow(/profile/i);
+  });
+
+  describe("credential failures", () => {
+    /** The shape googleapis rejects with when the refresh token is dead. */
+    const invalidGrant = Object.assign(new Error("invalid_grant"), {
+      response: {
+        status: 400,
+        data: { error: "invalid_grant", error_description: "Bad Request" },
+      },
+    });
+
+    it("reports a revoked refresh token as an auth failure that names the fix", async () => {
+      const gmail = fakeGmail({
+        messages: {
+          send: vi.fn(async () => {
+            throw invalidGrant;
+          }),
+          list: vi.fn(async () => ({ data: { messages: [] } })),
+          get: vi.fn(async () => ({ data: {} })),
+        },
+      });
+      const provider = createGmailProvider({ gmail, from: "owner@gmail.com" });
+
+      await expect(provider.send(email)).rejects.toBeInstanceOf(MailAuthError);
+      await expect(provider.send(email)).rejects.toThrow(/reconnect/i);
+    });
+
+    it("treats a 401 as an auth failure too", async () => {
+      const gmail = fakeGmail({
+        messages: {
+          send: vi.fn(async () => {
+            throw Object.assign(new Error("Unauthorized"), {
+              response: { status: 401, data: { error: { code: 401 } } },
+            });
+          }),
+          list: vi.fn(async () => ({ data: { messages: [] } })),
+          get: vi.fn(async () => ({ data: {} })),
+        },
+      });
+      const provider = createGmailProvider({ gmail, from: "owner@gmail.com" });
+
+      await expect(provider.send(email)).rejects.toBeInstanceOf(MailAuthError);
+    });
+
+    it("reports a missing scope as an auth failure", async () => {
+      const gmail = fakeGmail({
+        messages: {
+          send: vi.fn(async () => {
+            throw Object.assign(new Error("Forbidden"), {
+              response: {
+                status: 403,
+                data: { error: { errors: [{ reason: "insufficientPermissions" }] } },
+              },
+            });
+          }),
+          list: vi.fn(async () => ({ data: { messages: [] } })),
+          get: vi.fn(async () => ({ data: {} })),
+        },
+      });
+      const provider = createGmailProvider({ gmail, from: "owner@gmail.com" });
+
+      await expect(provider.send(email)).rejects.toBeInstanceOf(MailAuthError);
+    });
+
+    it("keeps a rate-limit 403 as a provider error, not an auth failure", async () => {
+      const gmail = fakeGmail({
+        messages: {
+          send: vi.fn(async () => {
+            throw Object.assign(new Error("Rate limit"), {
+              response: {
+                status: 403,
+                data: { error: { errors: [{ reason: "userRateLimitExceeded" }] } },
+              },
+            });
+          }),
+          list: vi.fn(async () => ({ data: { messages: [] } })),
+          get: vi.fn(async () => ({ data: {} })),
+        },
+      });
+      const provider = createGmailProvider({ gmail, from: "owner@gmail.com" });
+
+      await expect(provider.send(email)).rejects.not.toBeInstanceOf(MailAuthError);
+      await expect(provider.send(email)).rejects.toBeInstanceOf(MailProviderError);
+    });
+
+    it("classifies a failed Gmail draft push the same way", async () => {
+      const gmail = fakeGmail({
+        drafts: {
+          create: vi.fn(async () => {
+            throw invalidGrant;
+          }),
+        },
+      });
+      const provider = createGmailProvider({ gmail, from: "owner@gmail.com" });
+
+      await expect(provider.createDraft(email)).rejects.toBeInstanceOf(
+        MailAuthError,
+      );
+    });
+
+    it("names the Cloud Console when the Gmail API is not enabled", async () => {
+      const gmail = fakeGmail({
+        messages: {
+          send: vi.fn(async () => {
+            throw Object.assign(
+              new Error("Gmail API has not been used in project 200347993796"),
+              {
+                response: {
+                  status: 403,
+                  data: {
+                    error: {
+                      code: 403,
+                      message:
+                        "Gmail API has not been used in project 200347993796 before or it is disabled.",
+                      errors: [{ reason: "accessNotConfigured" }],
+                      status: "PERMISSION_DENIED",
+                      details: [{ reason: "SERVICE_DISABLED" }],
+                    },
+                  },
+                },
+              },
+            );
+          }),
+          list: vi.fn(async () => ({ data: { messages: [] } })),
+          get: vi.fn(async () => ({ data: {} })),
+        },
+      });
+      const provider = createGmailProvider({ gmail, from: "owner@gmail.com" });
+
+      const failure = await provider.send(email).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(MailConfigError);
+      expect(failure).not.toBeInstanceOf(MailAuthError);
+      expect((failure as Error).message).toMatch(/enable it/i);
+      expect((failure as Error).message).toContain("project=200347993796");
+    });
   });
 });

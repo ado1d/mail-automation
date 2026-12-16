@@ -6,7 +6,12 @@ import type { AuditRepo } from "../repos/audit";
 import type { AllowlistRepo } from "../repos/allowlist-rules";
 import type { ContactsRepo } from "../repos/contacts";
 import type { MessagesRepo } from "../repos/messages";
-import type { MailProvider, OutboundEmail } from "../mail/types";
+import {
+  MailAuthError,
+  MailConfigError,
+  type MailProvider,
+  type OutboundEmail,
+} from "../mail/types";
 import {
   evaluateSend,
   type PolicyDecision,
@@ -258,13 +263,20 @@ export function createDraftsService(deps: DraftsServiceDeps) {
           gmailMessageId: sent.id,
         };
       } catch (error) {
-        const reason = error instanceof Error ? error.message : "unknown error";
-        deps.messages.markHeld(message.id, "failed", reason);
+        // The message was never sent, so it stays in the review queue for a
+        // later attempt. A dead refresh token is a distinct, fixable reason
+        // (reconnect Gmail); any other provider failure is a retryable one.
+        const code = error instanceof MailAuthError
+          ? "gmail_reconnect_required"
+          : error instanceof MailConfigError
+            ? "gmail_api_disabled"
+            : "send_failed";
+        deps.messages.markHeld(message.id, "draft", code);
         deps.audit.record({
           actor: "user",
           action: "draft.approval_failed",
           subjectId: message.id,
-          detail: { reason },
+          detail: { reason: code },
         });
         throw error;
       }

@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { connection } from "next/server";
 import { getContainer } from "@/lib/container";
+import { getMailStatus } from "@/lib/mail/status";
 import { Drafts } from "./drafts";
 
 export const metadata = {
@@ -30,12 +31,9 @@ export default function DraftsPage() {
 
 async function DraftsData() {
   await connection();
-  const { accounts } = getContainer();
-  const connected = accounts
-    .list()
-    .some((account) => account.status === "connected");
+  const status = await getMailStatus(getContainer());
 
-  return <Drafts connected={connected} />;
+  return <Drafts status={status} />;
 }
 
 function DraftsSkeleton() {

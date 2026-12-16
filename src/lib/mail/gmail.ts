@@ -1,5 +1,7 @@
 import { buildMimeMessage, toBase64Url } from "./mime";
 import {
+  MailAuthError,
+  MailConfigError,
   MailProviderError,
   type DraftResult,
   type InboundMessage,
@@ -108,27 +110,88 @@ function encode(email: OutboundEmail, from: string) {
   return toBase64Url(mime);
 }
 
+/**
+ * Google reports a dead refresh token as `invalid_grant` on a 400, and a
+ * missing scope as `insufficientPermissions` on a 403. Both mean "the operator
+ * has to reconnect", so they get their own error; everything else stays a
+ * provider error that is not retried blind.
+ *
+ * A 403 is not auth by default: Gmail also uses it for rate and quota limits,
+ * which a retry can clear.
+ */
+function toMailError(error: unknown): MailProviderError {
+  if (error instanceof MailProviderError) return error;
+
+  const shaped = error as {
+    message?: unknown;
+    response?: { status?: number; data?: unknown };
+  };
+  const status = shaped?.response?.status;
+  const data = shaped?.response?.data;
+  const detail =
+    (typeof data === "string" ? data : JSON.stringify(data ?? "")) +
+    " " +
+    String(shaped?.message ?? "");
+
+  const auth =
+    status === 401 ||
+    /invalid_grant|invalid_client|unauthorized_client/i.test(detail) ||
+    (status === 403 && /insufficientPermissions|insufficient_scope/i.test(detail));
+
+  if (auth) return new MailAuthError(undefined, error);
+
+  // The Google Cloud project has not enabled the Gmail API. Reconnecting will
+  // not help; the operator has to enable it in the Cloud Console.
+  if (/SERVICE_DISABLED|accessNotConfigured|has not been used in project/i.test(detail)) {
+    const project =
+      /[?&]project=(\d+)/.exec(detail)?.[1] ??
+      /in project (\d+)/.exec(detail)?.[1] ??
+      /containerInfo\\?":\\?"(\d+)/.exec(detail)?.[1];
+    const link = project
+      ? `https://console.developers.google.com/apis/api/gmail.googleapis.com/overview?project=${project}`
+      : "https://console.cloud.google.com/apis/library/gmail.googleapis.com";
+    return new MailConfigError(
+      `Gmail API is disabled for your Google Cloud project. Enable it at ${link}, wait a minute, then try again.`,
+      error,
+    );
+  }
+
+  return new MailProviderError(
+    `Gmail rejected the request${status ? ` (HTTP ${status})` : ""}. The draft was kept.`,
+    error,
+  );
+}
+
 export function createGmailProvider({
   gmail,
   from,
 }: GmailProviderOptions): MailProvider {
   return {
     async getProfile() {
-      const response = await gmail.users.getProfile({ userId: "me" });
-      const address = response.data.emailAddress;
-      if (!address) {
-        throw new MailProviderError("Gmail profile did not return an address");
+      try {
+        const response = await gmail.users.getProfile({ userId: "me" });
+        const address = response.data.emailAddress;
+        if (!address) {
+          throw new MailProviderError("Gmail profile did not return an address");
+        }
+        return { email: address };
+      } catch (error) {
+        throw toMailError(error);
       }
-      return { email: address };
     },
 
     async send(email: OutboundEmail): Promise<SentMessage> {
       const raw = encode(email, from);
 
-      const response = await gmail.users.messages.send({
-        userId: "me",
-        requestBody: { raw, ...(email.threadId ? { threadId: email.threadId } : {}) },
-      });
+      let response;
+      try {
+        response = await gmail.users.messages.send({
+          userId: "me",
+          requestBody: { raw, ...(email.threadId ? { threadId: email.threadId } : {}) },
+        });
+      } catch (error) {
+        throw toMailError(error);
+      }
 
       const id = response.data.id;
       if (!id) throw new MailProviderError("Gmail returned no message id");
@@ -139,12 +202,17 @@ export function createGmailProvider({
     async createDraft(email: OutboundEmail): Promise<DraftResult> {
       const raw = encode(email, from);
 
-      const response = await gmail.users.drafts.create({
-        userId: "me",
-        requestBody: {
-          message: { raw, ...(email.threadId ? { threadId: email.threadId } : {}) },
-        },
-      });
+      let response;
+      try {
+        response = await gmail.users.drafts.create({
+          userId: "me",
+          requestBody: {
+            message: { raw, ...(email.threadId ? { threadId: email.threadId } : {}) },
+          },
+        });
+      } catch (error) {
+        throw toMailError(error);
+      }
 
       const draftId = response.data.id;
       if (!draftId) throw new MailProviderError("Gmail returned no draft id");
@@ -159,45 +227,53 @@ export function createGmailProvider({
     },
 
     async listMessages(query: MailQuery): Promise<InboundMessage[]> {
-      const response = await gmail.users.messages.list({
-        userId: "me",
-        ...(query.q ? { q: query.q } : {}),
-        ...(query.labelIds?.length ? { labelIds: query.labelIds } : {}),
-        maxResults: query.maxResults ?? 25,
-      });
-
-      const ids = (response.data.messages ?? [])
-        .map((message) => message.id)
-        .filter((id): id is string => Boolean(id));
-
-      const messages: InboundMessage[] = [];
-      for (const id of ids) {
-        const full = await gmail.users.messages.get({
+      try {
+        const response = await gmail.users.messages.list({
           userId: "me",
-          id,
-          format: "full",
+          ...(query.q ? { q: query.q } : {}),
+          ...(query.labelIds?.length ? { labelIds: query.labelIds } : {}),
+          maxResults: query.maxResults ?? 25,
         });
-        messages.push(toInboundMessage(full.data));
-      }
 
-      return messages;
+        const ids = (response.data.messages ?? [])
+          .map((message) => message.id)
+          .filter((id): id is string => Boolean(id));
+
+        const messages: InboundMessage[] = [];
+        for (const id of ids) {
+          const full = await gmail.users.messages.get({
+            userId: "me",
+            id,
+            format: "full",
+          });
+          messages.push(toInboundMessage(full.data));
+        }
+
+        return messages;
+      } catch (error) {
+        throw toMailError(error);
+      }
     },
 
     async getThread(threadId: string): Promise<InboundThread> {
-      const response = await gmail.users.threads.get({
-        userId: "me",
-        id: threadId,
-        format: "full",
-      });
+      try {
+        const response = await gmail.users.threads.get({
+          userId: "me",
+          id: threadId,
+          format: "full",
+        });
 
-      const raw = response.data;
-      const messages = (raw.messages ?? []).map(toInboundMessage);
+        const raw = response.data;
+        const messages = (raw.messages ?? []).map(toInboundMessage);
 
-      return {
-        id: raw.id ?? threadId,
-        subject: messages[0]?.subject ?? "",
-        messages,
-      };
+        return {
+          id: raw.id ?? threadId,
+          subject: messages[0]?.subject ?? "",
+          messages,
+        };
+      } catch (error) {
+        throw toMailError(error);
+      }
     },
   };
 }

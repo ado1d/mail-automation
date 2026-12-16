@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { connection } from "next/server";
 import { getContainer } from "@/lib/container";
+import { Allowlist } from "./allowlist";
 import { AutoReply } from "./autoreply";
 
 const ERROR_MESSAGES: Record<string, string> = {
@@ -39,6 +40,8 @@ export default function SettingsPage({
       <Suspense fallback={<AccountsSkeleton />}>
         <Accounts />
       </Suspense>
+
+      <Allowlist />
 
       <Suspense fallback={null}>
         <AutoReply />

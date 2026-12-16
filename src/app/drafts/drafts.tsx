@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import type { MailStatus } from "@/lib/mail/status";
 
 interface DraftMessage {
   id: string;
@@ -26,6 +27,11 @@ const REASON_TEXT: Record<string, string> = {
   per_campaign_run_cap_reached: "This campaign has hit its cap for this run.",
   unsubmitted_confirmation: "The sender asked for confirmation before sending.",
   body_contains_urgent_language: "The body uses urgent language, so it needs a person to say yes.",
+  gmail_reconnect_required:
+    "Gmail rejected the stored credentials. Reconnect Gmail in Settings, then try again.",
+  gmail_api_disabled:
+    "The Gmail API is disabled for your Google Cloud project. Enable it in Google Cloud Console, wait a minute, then try again.",
+  send_failed: "The send failed. The message stays in the queue for a retry.",
 };
 
 function describeReason(reason: string | null): string | null {
@@ -41,7 +47,17 @@ function describeReason(reason: string | null): string | null {
   return parts.map((code) => REASON_TEXT[code] ?? code).join(" ");
 }
 
-export function Drafts({ connected }: { connected: boolean }) {
+/** True when the only thing standing between this draft and a send is the allowlist. */
+function isAllowlistBlocked(draft: DraftMessage): boolean {
+  return (draft.reason ?? "")
+    .split(",")
+    .map((code) => code.trim())
+    .some(
+      (code) => code === "recipient_not_allowlisted" || code === "domain_not_allowlisted",
+    );
+}
+
+export function Drafts({ status }: { status: MailStatus }) {
   const [drafts, setDrafts] = useState<DraftMessage[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [subject, setSubject] = useState("");
@@ -179,14 +195,54 @@ export function Drafts({ connected }: { connected: boolean }) {
     }
   }
 
+  /**
+   * Adds the given recipients to the allowlist as exact addresses, then reloads
+   * the queue. Approving still re-runs the policy, so this only removes the one
+   * reason that was blocking; every other rule keeps applying.
+   */
+  async function allow(addresses: string[]) {
+    const unique = [
+      ...new Set(
+        addresses.map((address) => address.trim().toLowerCase()).filter(Boolean),
+      ),
+    ];
+    if (unique.length === 0) return;
+
+    setBusy("allow");
+    setError(null);
+    setNotice(null);
+    try {
+      await call("/api/allowlist", {
+        method: "POST",
+        body: JSON.stringify({ patterns: unique, mode: "exact" }),
+      });
+      setNotice(
+        unique.length === 1
+          ? `Allowed ${unique[0]}. Approve again to send it.`
+          : `Allowed ${unique.length} recipients. Approve a message again to send it.`,
+      );
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Allowing the recipients failed.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const blockedRecipients = [
+    ...new Set(drafts.filter(isAllowlistBlocked).flatMap((draft) => draft.to)),
+  ];
+
   const busyNow = busy !== null;
 
   return (
     <div className="mt-8 space-y-6">
-      {!connected && (
+      {!status.connected && (
         <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
-          Gmail is not connected, so approving a draft cannot send it. Connect
-          Gmail in settings first.
+          {status.needsReconnect
+            ? "Gmail needs a fresh connection. Reconnect it in Settings before you approve and send."
+            : (status.error ??
+                "Gmail is not connected. Connect it in Settings before you approve and send.")}
         </p>
       )}
 
@@ -202,6 +258,26 @@ export function Drafts({ connected }: { connected: boolean }) {
               Refresh
             </button>
           </div>
+
+          {blockedRecipients.length > 0 && (
+            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
+              <p>
+                {blockedRecipients.length} recipient
+                {blockedRecipients.length === 1 ? " is" : "s are"} not on the
+                allowlist, so approving them cannot send.
+              </p>
+              <button
+                type="button"
+                onClick={() => void allow(blockedRecipients)}
+                disabled={busyNow}
+                className="mt-2 rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950"
+              >
+                {busy === "allow"
+                  ? "Allowing…"
+                  : `Allow all ${blockedRecipients.length} recipients`}
+              </button>
+            </div>
+          )}
 
           {drafts.length === 0 ? (
             <p className="mt-3 text-sm text-neutral-500">
@@ -250,6 +326,22 @@ export function Drafts({ connected }: { connected: boolean }) {
                   To
                 </p>
                 <p className="mt-1 text-sm">{selected.to.join(", ")}</p>
+                {isAllowlistBlocked(selected) && (
+                  <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
+                    <p>
+                      This recipient is not on the allowlist. Add them here, then
+                      approve again.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void allow(selected.to)}
+                      disabled={busyNow}
+                      className="mt-2 rounded-lg bg-amber-900 px-3 py-1.5 font-medium text-white disabled:opacity-50 dark:bg-amber-200 dark:text-amber-950"
+                    >
+                      {busy === "allow" ? "Allowing…" : "Allow these recipients"}
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -303,7 +395,7 @@ export function Drafts({ connected }: { connected: boolean }) {
                 <button
                   type="button"
                   onClick={push}
-                  disabled={busyNow || !connected}
+                  disabled={busyNow || !status.connected}
                   className="rounded-lg border border-neutral-300 px-3 py-2 text-sm disabled:opacity-50 dark:border-neutral-700"
                 >
                   {busy === "push" ? "Pushing…" : "Push to Gmail"}

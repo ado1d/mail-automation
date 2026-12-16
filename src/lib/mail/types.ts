@@ -76,3 +76,32 @@ export class MailProviderError extends Error {
     this.name = "MailProviderError";
   }
 }
+
+/**
+ * The provider rejected our credentials.
+ *
+ * Distinct from a generic provider error because the operator can fix it — by
+ * reconnecting Gmail — and a retry will not. Routes turn it into a 503 with the
+ * same sentence the UI shows.
+ */
+export class MailAuthError extends MailProviderError {
+  constructor(
+    message = "Gmail rejected the stored credentials. Reconnect Gmail in Settings, then try again.",
+    cause?: unknown,
+  ) {
+    super(message, cause);
+    this.name = "MailAuthError";
+  }
+}
+
+/**
+ * The Google Cloud project is not ready to serve Gmail — most often because the
+ * Gmail API was never enabled for it. The operator fixes this in the Cloud
+ * Console, not by reconnecting, so the message says where to click.
+ */
+export class MailConfigError extends MailProviderError {
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
+    this.name = "MailConfigError";
+  }
+}
