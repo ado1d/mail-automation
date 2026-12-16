@@ -1,5 +1,5 @@
 import type { AppConfig } from "../config";
-import type { OutboundEmail } from "../mail/types";
+import type { MailAttachment, OutboundEmail } from "../mail/types";
 import type { SendService } from "../send/service";
 import type { ExtractedRecipient } from "./extract";
 import { createLogger } from "../logging/logger";
@@ -16,6 +16,8 @@ export interface BatchRequest {
   subject: string;
   body: string;
   recipients: BatchRecipient[];
+  /** Files every recipient receives, e.g. the resume being applied with. */
+  attachments?: MailAttachment[];
   /** The operator ticked this box on the confirmation screen. */
   confirmed: boolean;
 }
@@ -108,6 +110,9 @@ export function createBatchService(deps: BatchServiceDeps) {
         to: [recipient.email],
         subject: request.subject,
         body: personalise(request.body, recipient),
+        attachments: request.attachments?.length
+          ? request.attachments
+          : undefined,
       };
 
       try {

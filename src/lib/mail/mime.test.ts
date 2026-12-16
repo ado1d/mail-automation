@@ -107,6 +107,98 @@ describe("buildMimeMessage", () => {
   });
 });
 
+describe("buildMimeMessage with attachments", () => {
+  const resume = {
+    filename: "resume.pdf",
+    mimeType: "application/pdf",
+    content: Buffer.from("%PDF-1.4 resume bytes", "utf8"),
+  };
+
+  it("switches to multipart/mixed and names a boundary", () => {
+    const message = buildMimeMessage({ ...base, attachments: [resume] });
+    expect(message).toMatch(
+      /Content-Type: multipart\/mixed; boundary="[^"]+"\r\n/,
+    );
+  });
+
+  it("keeps the text part and adds the file as a second part", () => {
+    const message = buildMimeMessage({ ...base, attachments: [resume] });
+    const boundary = message.match(/boundary="([^"]+)"/)![1];
+    const parts = message.split(`--${boundary}`);
+
+    expect(parts).toHaveLength(4); // preamble, text, attachment, closing "--"
+    expect(parts[1]).toContain("Content-Type: text/plain; charset=UTF-8");
+    expect(parts[2]).toContain('Content-Disposition: attachment; filename="resume.pdf"');
+    expect(parts[2]).toContain('Content-Type: application/pdf; name="resume.pdf"');
+  });
+
+  it("carries the file bytes unchanged", () => {
+    const message = buildMimeMessage({ ...base, attachments: [resume] });
+    const boundary = message.match(/boundary="([^"]+)"/)![1];
+    const attachment = message.split(`--${boundary}`)[2];
+    const payload = attachment.split("\r\n\r\n")[1].trim();
+
+    expect(Buffer.from(payload, "base64")).toEqual(resume.content);
+  });
+
+  it("carries the body text unchanged", () => {
+    const message = buildMimeMessage({ ...base, attachments: [resume] });
+    const boundary = message.match(/boundary="([^"]+)"/)![1];
+    const textPart = message.split(`--${boundary}`)[1];
+    const payload = textPart.split("\r\n\r\n")[1].trim();
+
+    expect(Buffer.from(payload, "base64").toString("utf8")).toBe(base.body);
+  });
+
+  it("supports more than one attachment", () => {
+    const message = buildMimeMessage({
+      ...base,
+      attachments: [
+        resume,
+        { filename: "note.txt", mimeType: "text/plain", content: Buffer.from("hi") },
+      ],
+    });
+    expect(message).toContain('filename="resume.pdf"');
+    expect(message).toContain('filename="note.txt"');
+  });
+
+  it("strips CRLF and quotes from an attachment filename", () => {
+    const message = buildMimeMessage({
+      ...base,
+      attachments: [
+        {
+          filename: 'ev"il\r\nBcc: attacker@evil.com.pdf',
+          mimeType: "application/pdf",
+          content: Buffer.from("x"),
+        },
+      ],
+    });
+    expect(message).not.toMatch(/^Bcc:/m);
+    expect(message).toContain('filename="evil Bcc: attacker@evil.com.pdf"');
+  });
+
+  it("falls back to a safe type for a malformed MIME type", () => {
+    const message = buildMimeMessage({
+      ...base,
+      attachments: [
+        {
+          filename: "x.bin",
+          mimeType: 'application/pdf"\r\nBcc: attacker@evil.com',
+          content: Buffer.from("x"),
+        },
+      ],
+    });
+    expect(message).not.toMatch(/^Bcc:/m);
+    expect(message).toContain("Content-Type: application/octet-stream");
+  });
+
+  it("stays single-part when the list is empty", () => {
+    const message = buildMimeMessage({ ...base, attachments: [] });
+    expect(message).toContain("Content-Type: text/plain; charset=UTF-8");
+    expect(message).not.toContain("multipart");
+  });
+});
+
 describe("toBase64Url", () => {
   it("produces URL-safe base64 without padding", () => {
     const encoded = toBase64Url("hello?world/~");

@@ -1,3 +1,12 @@
+import { randomBytes } from "node:crypto";
+
+export interface MimeAttachment {
+  filename: string;
+  mimeType: string;
+  /** The file's bytes, exactly as they will arrive. */
+  content: Buffer;
+}
+
 export interface MimeInput {
   from: string;
   to: string[];
@@ -7,6 +16,7 @@ export interface MimeInput {
   body: string;
   inReplyTo?: string;
   references?: string[];
+  attachments?: MimeAttachment[];
 }
 
 const CRLF = "\r\n";
@@ -39,8 +49,53 @@ function addressList(addresses: string[]): string {
 }
 
 /**
+ * A file name is user input that lands inside a quoted header parameter, so
+ * quotes and backslashes are removed rather than escaped: there is no legal
+ * file name that needs them, and removing them cannot produce an invalid
+ * quoted string.
+ */
+function sanitizeFilename(value: string): string {
+  const cleaned = value
+    .replace(/[\r\n\u0000-\u001f\u007f]+/g, " ")
+    .replace(/["\\]/g, "")
+    .trim();
+  return cleaned || "attachment";
+}
+
+/** Anything that is not `type/subtype` tokens becomes a safe binary type. */
+function sanitizeMimeType(value: string): string {
+  const trimmed = value.trim();
+  return /^[A-Za-z0-9!#$&+.^_`|~-]+\/[A-Za-z0-9!#$&+.^_`|~-]+$/.test(trimmed)
+    ? trimmed
+    : "application/octet-stream";
+}
+
+function bodyPart(body: string): string[] {
+  return [
+    "Content-Type: text/plain; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    wrapBase64(Buffer.from(body, "utf8").toString("base64")),
+  ];
+}
+
+function attachmentPart(attachment: MimeAttachment): string[] {
+  const filename = sanitizeFilename(attachment.filename);
+  return [
+    `Content-Type: ${sanitizeMimeType(attachment.mimeType)}; name="${filename}"`,
+    `Content-Disposition: attachment; filename="${filename}"`,
+    "Content-Transfer-Encoding: base64",
+    "",
+    wrapBase64(attachment.content.toString("base64")),
+  ];
+}
+
+/**
  * Builds a standards-compliant plain-text MIME message for the Gmail API.
- * Pure and synchronous, so it is fully unit-testable.
+ *
+ * With attachments the message becomes `multipart/mixed`: the text is the
+ * first part and each file is a base64 part of its own. Pure and synchronous,
+ * so it is fully unit-testable.
  */
 export function buildMimeMessage(input: MimeInput): string {
   const subject = sanitizeHeaderValue(input.subject);
@@ -61,8 +116,6 @@ export function buildMimeMessage(input: MimeInput): string {
 
   headers.push(`Subject: ${encodeWord(subject)}`);
   headers.push("MIME-Version: 1.0");
-  headers.push("Content-Type: text/plain; charset=UTF-8");
-  headers.push("Content-Transfer-Encoding: base64");
 
   if (input.inReplyTo) {
     headers.push(`In-Reply-To: ${sanitizeHeaderValue(input.inReplyTo)}`);
@@ -74,8 +127,28 @@ export function buildMimeMessage(input: MimeInput): string {
     );
   }
 
-  const body = wrapBase64(Buffer.from(input.body, "utf8").toString("base64"));
-  return `${headers.join(CRLF)}${CRLF}${CRLF}${body}`;
+  const attachments = input.attachments ?? [];
+
+  if (attachments.length === 0) {
+    const single = [...headers, ...bodyPart(input.body)];
+    return `${single.join(CRLF)}${CRLF}`;
+  }
+
+  // A random boundary cannot collide with the content, and no client can
+  // predict it, so no file body can be read as a delimiter.
+  const boundary = `----=_Mail_${randomBytes(12).toString("hex")}`;
+  const parts: string[] = [
+    ...headers,
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+  ];
+
+  const sections = [bodyPart(input.body), ...attachments.map(attachmentPart)];
+  for (const section of sections) {
+    parts.push(`--${boundary}`, ...section);
+  }
+  parts.push(`--${boundary}--`, "");
+
+  return `${parts.join(CRLF)}${CRLF}`;
 }
 
 /** Gmail's `raw` field wants URL-safe base64. */

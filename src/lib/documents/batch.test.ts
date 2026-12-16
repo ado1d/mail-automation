@@ -77,7 +77,6 @@ describe("batch service", () => {
       recipients,
       confirmed: true,
     });
-
     const first = send.send.mock.calls[0][0] as {
       to: string[];
       body: string;
@@ -220,5 +219,42 @@ describe("batch service", () => {
     const email = send.send.mock.calls[0][0] as { body: string };
     expect(email.body).toContain("sam@acme.com");
     expect(email.body).not.toContain("{{");
+  });
+
+  it("carries the attachments on every copy", async () => {
+    const send = sendFake();
+    const service = createBatchService({ config, send });
+    const resume = {
+      filename: "resume.pdf",
+      mimeType: "application/pdf",
+      content: Buffer.from("%PDF-1.4"),
+    };
+
+    await service.send({
+      subject: "Internship application",
+      body: "Hi {{name}}",
+      recipients,
+      attachments: [resume],
+      confirmed: true,
+    });
+
+    expect(send.send).toHaveBeenCalledTimes(2);
+    for (const call of send.send.mock.calls) {
+      expect((call[0] as OutboundEmail).attachments).toEqual([resume]);
+    }
+  });
+
+  it("omits attachments when there are none", async () => {
+    const send = sendFake();
+    const service = createBatchService({ config, send });
+
+    await service.send({
+      subject: "Invoice",
+      body: "Hi {{name}}",
+      recipients,
+      confirmed: true,
+    });
+
+    expect((send.send.mock.calls[0][0] as OutboundEmail).attachments).toBeUndefined();
   });
 });

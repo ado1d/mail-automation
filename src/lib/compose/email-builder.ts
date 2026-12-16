@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { OutboundEmail } from "../mail/types";
+import type { MailAttachment, OutboundEmail } from "../mail/types";
 import { normalizeRecipients } from "../policy/recipients";
 
 /** Raised for input that should never reach the policy engine. */
@@ -34,8 +34,14 @@ const shape = z.object({
  * `evaluateSend`. The job here is to make sure a message that reaches policy is
  * something Gmail can actually send — valid addresses, one-line subject, no
  * header-injection newlines.
+ *
+ * Attachments arrive already decoded: base64 on the wire, bytes from here on,
+ * so a file is validated once and then travels untouched.
  */
-export function buildOutboundEmail(input: unknown): OutboundEmail {
+export function buildOutboundEmail(
+  input: unknown,
+  options: { attachments?: MailAttachment[] } = {},
+): OutboundEmail {
   const parsed = shape.safeParse(input);
   if (!parsed.success) {
     throw new EmailValidationError(
@@ -101,6 +107,7 @@ export function buildOutboundEmail(input: unknown): OutboundEmail {
     bcc: bccClean,
     subject,
     body,
+    attachments: options.attachments?.length ? options.attachments : undefined,
     threadId: data.threadId,
     inReplyTo: data.inReplyTo,
     references: data.references?.filter(Boolean),

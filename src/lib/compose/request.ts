@@ -68,6 +68,17 @@ export const refineRequestSchema = z.object({
   grounding: groundingSchema.optional(),
 });
 
+/** One file on the wire. Size and count are enforced in `decodeAttachments`. */
+export const attachmentRequestSchema = z
+  .array(
+    z.object({
+      filename: z.string().trim().min(1, "the file needs a name").max(200),
+      mimeType: z.string().trim().max(120).optional(),
+      contentBase64: z.string().min(1, "the file is empty"),
+    }),
+  )
+  .max(3, "at most 3 files are allowed");
+
 export const savePromptSchema = z.object({
   name: z.string().trim().min(1).max(120),
   promptText: z.string().trim().min(1).max(8_000),
@@ -90,6 +101,8 @@ export const sendRequestSchema = z.object({
   threadId: z.string().trim().min(1).optional(),
   inReplyTo: z.string().trim().min(1).optional(),
   references: z.array(z.string()).optional(),
+  /** Files to carry, base64-encoded because JSON has no binary. */
+  attachments: attachmentRequestSchema.optional(),
   /** The operator has seen exactly this text and approved it. */
   confirmed: z.boolean().optional(),
   source: z

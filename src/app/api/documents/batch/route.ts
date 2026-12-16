@@ -2,6 +2,8 @@ import { z } from "zod";
 import { connection } from "next/server";
 import { getContainer, getSendService } from "@/lib/container";
 import { handleRouteError, readJson } from "@/lib/api/respond";
+import { attachmentRequestSchema } from "@/lib/compose/request";
+import { decodeAttachments } from "@/lib/mail/attachments";
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -21,6 +23,8 @@ const batchSchema = z.object({
       }),
     )
     .min(1, "there is nobody to send to"),
+  /** Files every recipient receives, e.g. the resume the document mentions. */
+  attachments: attachmentRequestSchema.optional(),
   /** The operator ticked the confirmation box. */
   confirmed: z.boolean().default(false),
 });
@@ -54,6 +58,7 @@ export async function POST(request: Request): Promise<Response> {
       subject: body.subject,
       body: body.body,
       recipients: body.recipients,
+      attachments: decodeAttachments(body.attachments),
       confirmed: body.confirmed,
     });
 

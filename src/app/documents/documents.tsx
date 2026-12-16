@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { formatCost } from "@/lib/ai/cost";
 
 interface Recipient {
   email: string;
@@ -15,6 +16,16 @@ interface Extraction {
   invalid: Array<{ email: string; reason: string }>;
   questions: string[];
 }
+
+interface DraftAttachment {
+  filename: string;
+  mimeType: string;
+  size: number;
+  contentBase64: string;
+}
+
+const MAX_ATTACHMENT_FILES = 3;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
 interface BatchRecipientResult {
   email: string;
@@ -49,6 +60,10 @@ export function Documents({ connected }: { connected: boolean }) {
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [instruction, setInstruction] = useState("");
+  /** Addresses the operator left ticked. Everyone found is ticked at first. */
+  const [selected, setSelected] = useState<string[]>([]);
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  const [refineInstruction, setRefineInstruction] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [result, setResult] = useState<BatchResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -117,6 +132,7 @@ export function Documents({ connected }: { connected: boolean }) {
       setExtraction(data.extraction);
       setSubject(data.extraction.subject);
       setBody(data.extraction.body);
+      setSelected(data.extraction.recipients.map((recipient) => recipient.email));
       setStage("preview");
       setNotice(
         `Found ${data.extraction.recipients.length} recipient${
@@ -137,6 +153,10 @@ export function Documents({ connected }: { connected: boolean }) {
   async function send() {
     if (!extraction) return;
 
+    const recipients = extraction.recipients.filter((recipient) =>
+      selected.includes(recipient.email),
+    );
+
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -148,7 +168,12 @@ export function Documents({ connected }: { connected: boolean }) {
         body: JSON.stringify({
           subject,
           body,
-          recipients: extraction.recipients,
+          recipients,
+          attachments: attachments.map((attachment) => ({
+            filename: attachment.filename,
+            mimeType: attachment.mimeType,
+            contentBase64: attachment.contentBase64,
+          })),
           confirmed,
         }),
       });
@@ -167,6 +192,110 @@ export function Documents({ connected }: { connected: boolean }) {
     } catch (caught) {
       setError(
         caught instanceof Error ? caught.message : "Could not send the batch.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleRecipient(email: string) {
+    setSelected((previous) =>
+      previous.includes(email)
+        ? previous.filter((item) => item !== email)
+        : [...previous, email],
+    );
+  }
+
+  function selectAll(tick: boolean) {
+    setSelected(
+      tick ? (extraction?.recipients ?? []).map((recipient) => recipient.email) : [],
+    );
+  }
+
+  async function addFiles(files: FileList | null) {
+    if (!files || files.length === 0) return;
+
+    setError(null);
+    const next = [...attachments];
+
+    for (const file of Array.from(files)) {
+      if (next.length >= MAX_ATTACHMENT_FILES) {
+        setError(`Attach at most ${MAX_ATTACHMENT_FILES} files.`);
+        break;
+      }
+      if (file.size === 0) {
+        setError(`${file.name} is empty.`);
+        continue;
+      }
+      const total = next.reduce((sum, item) => sum + item.size, 0) + file.size;
+      if (total > MAX_ATTACHMENT_BYTES) {
+        setError(
+          `Keep the files under ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB in total.`,
+        );
+        break;
+      }
+
+      try {
+        next.push({
+          filename: file.name,
+          mimeType: file.type || "application/octet-stream",
+          size: file.size,
+          contentBase64: await readBase64(file),
+        });
+      } catch (caught) {
+        setError(
+          caught instanceof Error
+            ? caught.message
+            : `Could not read ${file.name}.`,
+        );
+      }
+    }
+
+    setAttachments(next);
+  }
+
+  async function refine() {
+    if (!refineInstruction.trim()) return;
+
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const response = await fetch("/api/compose/refine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          draft: { subject, body },
+          instruction: refineInstruction,
+        }),
+      });
+
+      const data = (await response.json()) as {
+        subject?: string;
+        body?: string;
+        model?: string;
+        costMicros?: number;
+        error?: string;
+      };
+
+      if (!response.ok || !data.body) {
+        throw new Error(data.error ?? "Could not rewrite the message.");
+      }
+
+      setSubject(data.subject ?? subject);
+      setBody(data.body);
+      setRefineInstruction("");
+      setNotice(
+        `Rewrote the message with ${data.model ?? "the model"} (${formatCost(
+          data.costMicros ?? 0,
+        )}).`,
+      );
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not rewrite the message.",
       );
     } finally {
       setBusy(false);
@@ -220,6 +349,9 @@ export function Documents({ connected }: { connected: boolean }) {
             setConfirmed(false);
             setDocumentText("");
             setFilename("");
+            setSelected([]);
+            setAttachments([]);
+            setRefineInstruction("");
           }}
           className="rounded-lg border border-neutral-300 px-4 py-2 text-sm font-medium hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-900"
         >
@@ -234,11 +366,13 @@ export function Documents({ connected }: { connected: boolean }) {
       <section className="mt-8 space-y-6">
         <div className="rounded-xl border border-neutral-200 p-6 dark:border-neutral-800">
           <h2 className="font-medium">
-            Confirm before sending to {extraction.recipients.length} recipient
+            Confirm before sending to {selected.length} of{" "}
+            {extraction.recipients.length} recipient
             {extraction.recipients.length === 1 ? "" : "s"}
           </h2>
           <p className="mt-1 text-sm text-neutral-500">
-            Each person gets their own copy. Edit the text before you send it.
+            Each person gets their own copy. Untick anyone you do not want to
+            write to, and edit the text before you send it.
           </p>
 
           {extraction.questions.length > 0 && (
@@ -291,45 +425,168 @@ export function Documents({ connected }: { connected: boolean }) {
           <p className="-mt-2 text-xs text-neutral-500">
             {"{{name}}"} is replaced with each person&rsquo;s own name.
           </p>
+
+          <div className="rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+            <label className="block">
+              <span className="text-sm font-medium">
+                Ask the assistant to rewrite it (optional)
+              </span>
+              <input
+                value={refineInstruction}
+                onChange={(event) => setRefineInstruction(event.target.value)}
+                placeholder="e.g. make it shorter and mention the deadline"
+                className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={refine}
+              disabled={busy || refineInstruction.trim() === ""}
+              className="mt-3 rounded-lg border border-neutral-300 px-4 py-2 text-sm font-medium hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-900"
+            >
+              Rewrite with the assistant
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto rounded-xl border border-neutral-200 dark:border-neutral-800">
           <table className="w-full text-sm">
             <thead className="bg-neutral-50 text-left dark:bg-neutral-900">
               <tr>
+                <th className="w-12 px-4 py-2 font-medium">
+                  <input
+                    type="checkbox"
+                    aria-label="Select every recipient"
+                    data-testid="select-all-recipients"
+                    checked={
+                      extraction.recipients.length > 0 &&
+                      selected.length === extraction.recipients.length
+                    }
+                    onChange={(event) => selectAll(event.target.checked)}
+                  />
+                </th>
                 <th className="px-4 py-2 font-medium">Recipient</th>
                 <th className="px-4 py-2 font-medium">Name</th>
                 <th className="px-4 py-2 font-medium">Preview</th>
               </tr>
             </thead>
             <tbody>
-              {extraction.recipients.map((recipient) => (
-                <tr
-                  key={recipient.email}
-                  className="border-t border-neutral-200 dark:border-neutral-800"
-                >
-                  <td className="px-4 py-2 font-mono text-xs">{recipient.email}</td>
-                  <td className="px-4 py-2">{recipient.name || "—"}</td>
-                  <td className="max-w-md px-4 py-2 text-xs whitespace-pre-wrap text-neutral-500">
-                    {preview(body, recipient)}
-                  </td>
-                </tr>
-              ))}
+              {extraction.recipients.map((recipient) => {
+                const ticked = selected.includes(recipient.email);
+                return (
+                  <tr
+                    key={recipient.email}
+                    data-testid="recipient-row"
+                    className={`border-t border-neutral-200 dark:border-neutral-800 ${
+                      ticked ? "" : "opacity-50"
+                    }`}
+                  >
+                    <td className="px-4 py-2">
+                      <input
+                        type="checkbox"
+                        aria-label={`Send to ${recipient.email}`}
+                        data-testid="recipient-checkbox"
+                        checked={ticked}
+                        onChange={() => toggleRecipient(recipient.email)}
+                      />
+                    </td>
+                    <td className="px-4 py-2 font-mono text-xs">
+                      {recipient.email}
+                    </td>
+                    <td className="px-4 py-2">{recipient.name || "—"}</td>
+                    <td className="max-w-md px-4 py-2 text-xs whitespace-pre-wrap text-neutral-500">
+                      {preview(body, recipient)}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <span className="text-neutral-500">
+            {selected.length} of {extraction.recipients.length} selected
+          </span>
+          <button
+            type="button"
+            onClick={() => selectAll(true)}
+            className="rounded-lg border border-neutral-300 px-3 py-1 text-xs font-medium hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-900"
+          >
+            Select all
+          </button>
+          <button
+            type="button"
+            onClick={() => selectAll(false)}
+            className="rounded-lg border border-neutral-300 px-3 py-1 text-xs font-medium hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-900"
+          >
+            Select none
+          </button>
+        </div>
+
+        <div className="rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+          <h3 className="text-sm font-medium">Attach files</h3>
+          <p className="mt-1 text-xs text-neutral-500">
+            Every selected recipient gets the same files. Up to{" "}
+            {MAX_ATTACHMENT_FILES} files, {MAX_ATTACHMENT_BYTES / (1024 * 1024)}{" "}
+            MB in total.
+          </p>
+
+          <input
+            type="file"
+            multiple
+            data-testid="attachment-input"
+            disabled={busy || attachments.length >= MAX_ATTACHMENT_FILES}
+            onChange={(event) => {
+              void addFiles(event.target.files);
+              event.target.value = "";
+            }}
+            className="mt-3 block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-neutral-900 file:px-4 file:py-2 file:font-medium file:text-white hover:file:bg-neutral-700 dark:file:bg-white dark:file:text-neutral-900"
+          />
+
+          {attachments.length > 0 && (
+            <ul className="mt-3 space-y-2">
+              {attachments.map((attachment, index) => (
+                <li
+                  key={`${attachment.filename}-${index}`}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 px-3 py-2 text-sm dark:border-neutral-800"
+                >
+                  <span className="truncate">
+                    {attachment.filename}{" "}
+                    <span className="text-xs text-neutral-500">
+                      ({formatSize(attachment.size)})
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${attachment.filename}`}
+                    onClick={() =>
+                      setAttachments((previous) =>
+                        previous.filter((_, position) => position !== index),
+                      )
+                    }
+                    className="rounded-lg border border-neutral-300 px-2 py-1 text-xs font-medium hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-900"
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
 
         <label className="flex items-start gap-2 rounded-xl border border-neutral-200 p-4 text-sm dark:border-neutral-800">
           <input
             type="checkbox"
+            data-testid="confirm-send"
             checked={confirmed}
             onChange={(event) => setConfirmed(event.target.checked)}
             className="mt-1"
           />
           <span>
             I have read the list and want to send this to{" "}
-            <strong>{extraction.recipients.length}</strong> address
-            {extraction.recipients.length === 1 ? "" : "es"}.
+            <strong>{selected.length}</strong> address
+            {selected.length === 1 ? "" : "es"}.
           </span>
         </label>
 
@@ -337,11 +594,11 @@ export function Documents({ connected }: { connected: boolean }) {
           <button
             type="button"
             onClick={send}
-            disabled={busy || !confirmed}
+            disabled={busy || !confirmed || selected.length === 0}
             className="rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-700 disabled:opacity-50 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
           >
-            Send {extraction.recipients.length} email
-            {extraction.recipients.length === 1 ? "" : "s"}
+            Send {selected.length} email
+            {selected.length === 1 ? "" : "s"}
           </button>
           <button
             type="button"
@@ -431,6 +688,29 @@ function preview(body: string, recipient: Recipient): string {
     .replace(/\{\{\s*note\s*\}\}/gi, recipient.note);
 
   return text.length > 400 ? `${text.slice(0, 400)}…` : text;
+}
+
+/**
+ * Reads a file as base64 without the data-URL prefix the wire contract does
+ * not accept. `FileReader` keeps large files off the main-thread string path.
+ */
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function ErrorNote({ message }: { message: string }) {

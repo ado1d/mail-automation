@@ -11,10 +11,11 @@ test.describe('Feature: Document upload and bulk send', () => {
   let documents: DocumentsPage;
 
   test.beforeEach(async ({ page }, testInfo) => {
-    // The upload route allows six reads a minute per client. Give each browser
-    // project its own client identity so a three-browser run stays under it.
+    // The upload route allows six reads a minute per client. Give each test its
+    // own client identity so a run, a retry, or a second run right after the
+    // first cannot exhaust another test's budget.
     await page.context().setExtraHTTPHeaders({
-      'x-forwarded-for': `e2e-${testInfo.project.name}`,
+      'x-forwarded-for': `e2e-${testInfo.project.name}-${testInfo.testId}`,
     });
 
     documents = new DocumentsPage(page);
@@ -99,5 +100,105 @@ test.describe('Feature: Document upload and bulk send', () => {
     // Act - the confirmation checkbox is the only way to enable the send
     await documents.confirmCheckbox.check();
     await expect(documents.sendButton).toBeEnabled();
+  });
+
+  test('should let the operator untick a recipient before sending', async ({
+    request,
+  }) => {
+    const health = await readHealth(request);
+    test.skip(!health.aiConfigured, 'OPENAI_API_KEY is not configured');
+    test.skip(!liveAiEnabled(), 'set E2E_LIVE_AI=1 to spend tokens on a live read');
+
+    await documents.upload({
+      name: 'invoice.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(
+        'Please send this invoice to sam@acme.com and priya@acme.com. It is due Friday.',
+      ),
+    });
+    await documents.extractButton.click();
+
+    await expect(documents.confirmHeading).toBeVisible({ timeout: 60_000 });
+    await expect(documents.recipientCheckboxes).toHaveCount(2);
+    await expect(documents.selectedCount).toHaveText('2 of 2 selected');
+    await expect(documents.sendButton).toHaveText('Send 2 emails');
+
+    // Act - untick one person
+    await documents.recipientCheckboxes.first().uncheck();
+
+    // Assert - the count and the button follow the selection
+    await expect(documents.selectedCount).toHaveText('1 of 2 selected');
+    await expect(documents.sendButton).toHaveText('Send 1 email');
+    await expect(documents.recipientCheckboxes.nth(1)).toBeChecked();
+
+    // Act - none selected
+    await documents.selectNoneButton.click();
+
+    // Assert - a confirmed batch with no recipients cannot be sent
+    await documents.confirmCheckbox.check();
+    await expect(documents.selectedCount).toHaveText('0 of 2 selected');
+    await expect(documents.sendButton).toBeDisabled();
+
+    // Act - and select all again
+    await documents.selectAllButton.click();
+    await expect(documents.selectedCount).toHaveText('2 of 2 selected');
+    await expect(documents.sendButton).toBeEnabled();
+  });
+
+  test('should attach a file to every copy and let it be removed', async ({
+    request,
+  }) => {
+    const health = await readHealth(request);
+    test.skip(!health.aiConfigured, 'OPENAI_API_KEY is not configured');
+    test.skip(!liveAiEnabled(), 'set E2E_LIVE_AI=1 to spend tokens on a live read');
+
+    await documents.upload({
+      name: 'invoice.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Please send this invoice to sam@acme.com.'),
+    });
+    await documents.extractButton.click();
+    await expect(documents.confirmHeading).toBeVisible({ timeout: 60_000 });
+
+    await documents.attachmentInput.setInputFiles({
+      name: 'resume.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 fake resume'),
+    });
+
+    await expect(documents.attachmentItems).toHaveCount(1);
+    await expect(documents.attachmentItems.first()).toHaveAccessibleName(
+      /resume\.pdf/,
+    );
+
+    await documents.attachmentItems.first().click();
+    await expect(documents.attachmentItems).toHaveCount(0);
+  });
+
+  test('should rewrite the body with the assistant', async ({ request }) => {
+    const health = await readHealth(request);
+    test.skip(!health.aiConfigured, 'OPENAI_API_KEY is not configured');
+    test.skip(!liveAiEnabled(), 'set E2E_LIVE_AI=1 to spend tokens on a live read');
+
+    await documents.upload({
+      name: 'invoice.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(
+        'Please send this invoice to sam@acme.com. It is due Friday. Keep it friendly.',
+      ),
+    });
+    await documents.extractButton.click();
+    await expect(documents.confirmHeading).toBeVisible({ timeout: 60_000 });
+
+    const body = documents.page.getByLabel('Body');
+    const original = await body.inputValue();
+
+    await documents.refineInput.fill('Add that payment is due within 14 days.');
+    await documents.refineButton.click();
+
+    await expect(documents.noticeNote).toContainText(/Rewrote the message/i, {
+      timeout: 90_000,
+    });
+    await expect(body).not.toHaveValue(original);
   });
 });

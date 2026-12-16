@@ -1,3 +1,8 @@
+import type { MimeAttachment } from "./mime";
+
+/** A file that travels with the message. */
+export type MailAttachment = MimeAttachment;
+
 /** Transport-agnostic email contract. Gmail is one implementation. */
 export interface OutboundEmail {
   to: string[];
@@ -5,6 +10,8 @@ export interface OutboundEmail {
   bcc?: string[];
   subject: string;
   body: string;
+  /** Files that travel with the message, as multipart parts. */
+  attachments?: MailAttachment[];
   /** Present when replying, so the message joins the existing thread. */
   threadId?: string;
   inReplyTo?: string;

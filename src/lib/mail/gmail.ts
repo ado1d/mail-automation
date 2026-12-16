@@ -103,6 +103,7 @@ function encode(email: OutboundEmail, from: string) {
     body: email.body,
     inReplyTo: email.inReplyTo,
     references: email.references,
+    attachments: email.attachments,
   });
   return toBase64Url(mime);
 }

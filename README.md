@@ -25,6 +25,8 @@ The policy tests and coverage evidence live in
 [`docs/tdd/phase-1-policy.tdd.md`](docs/tdd/phase-1-policy.tdd.md). The composer,
 document upload and browser-suite evidence live in
 [`docs/tdd/composer-documents-e2e.tdd.md`](docs/tdd/composer-documents-e2e.tdd.md).
+Recipient choice, on-screen rewriting and attachments are covered in
+[`docs/tdd/document-dispatch-controls.tdd.md`](docs/tdd/document-dispatch-controls.tdd.md).
 
 ### What each part does
 
@@ -34,7 +36,9 @@ document upload and browser-suite evidence live in
   it to send, push it to your Gmail drafts, or discard it.
 - **Bulk send** (`/documents`) — upload a PDF, Word document or text file. The
   assistant reads it, works out who it is for, and drafts one email per
-  person. You confirm the list before anything is sent.
+  person. Untick anyone you do not want to write to, rewrite the body on the
+  spot, attach the files every copy should carry, and confirm the list before
+  anything is sent.
 - **Campaigns** (`/campaigns`) — drip sequences. Enrol people, and the
   scheduler sends each step when its delay has passed.
 - **Settings** (`/settings`) — connect Gmail, turn the watcher on and off,

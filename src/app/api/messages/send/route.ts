@@ -2,6 +2,7 @@ import { connection } from "next/server";
 import { getSendService, getContainer } from "@/lib/container";
 import { buildOutboundEmail } from "@/lib/compose/email-builder";
 import { sendRequestSchema } from "@/lib/compose/request";
+import { decodeAttachments } from "@/lib/mail/attachments";
 import { handleRouteError, readJson } from "@/lib/api/respond";
 import {
   checkRateLimit,
@@ -35,7 +36,9 @@ export async function POST(request: Request): Promise<Response> {
 
   try {
     const body = sendRequestSchema.parse(await readJson(request));
-    const email = buildOutboundEmail(body);
+    const email = buildOutboundEmail(body, {
+      attachments: decodeAttachments(body.attachments),
+    });
 
     const result = await getSendService().send(email, {
       source: body.source ?? "composer",
