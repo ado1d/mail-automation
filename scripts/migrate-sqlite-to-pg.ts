@@ -106,7 +106,7 @@ async function migrateTable(table: string) {
   else if (table === "settings") conflictClause = 'ON CONFLICT ("key") DO NOTHING';
   else if (table === "drafts") conflictClause = 'ON CONFLICT ("message_id") DO NOTHING';
 
-  const sql = `INSERT INTO "${table}" (${columnList}) VALUES (${placeholders}) ${conflictClause}`;
+  const sql = `INSERT INTO "${table}" (${columnList}) VALUES (${placeholders}) ${conflictClause} RETURNING 1`;
 
   let success = 0;
   let skipped = 0;
@@ -131,8 +131,8 @@ async function migrateTable(table: string) {
     });
 
     try {
-      const result = await pg.unsafe(sql, values);
-      if (result.count === 0) skipped++;
+      const result = await pg.query(sql, values);
+      if (result.length === 0) skipped++;
       else success++;
     } catch (err) {
       failed++;
@@ -147,9 +147,11 @@ async function migrateTable(table: string) {
 }
 
 async function main() {
+  const databaseUrl = pgUrl;
+  if (!databaseUrl) throw new Error("DATABASE_URL not set");
   console.log("Starting SQLite → PostgreSQL migration");
   console.log(`Source: ${sqlitePath}`);
-  console.log(`Target: ${pgUrl.replace(/:[^:@]+@/, ":****@")}`);
+  console.log(`Target: ${databaseUrl.replace(/:[^:@]+@/, ":****@")}`);
 
   for (const table of tables) {
     await migrateTable(table);
@@ -157,7 +159,6 @@ async function main() {
 
   console.log("\n--- Migration complete ---");
   sqlite.close();
-  await pg.end();
 }
 
 main().catch((err) => {

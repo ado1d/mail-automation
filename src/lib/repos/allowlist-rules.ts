@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import type { DatabaseHandle } from "../db/client";
+import type { Db } from "../db/client";
 import { allowlistRules } from "../db/schema";
 import { parseAllowPattern, type AllowRule } from "../policy/allowlist";
 
@@ -12,8 +12,7 @@ export interface AllowRuleRow extends AllowRule {
  * Domain and address allow rules. Patterns are validated on the way in so a
  * typo cannot silently widen the allowlist.
  */
-export function createAllowlistRepo(dbHandle: DatabaseHandle) {
-  const { db, dialect } = dbHandle;
+export function createAllowlistRepo(db: Db) {
 
   function list(options: { includeInactive?: boolean } = {}): AllowRuleRow[] {
     return db
@@ -34,39 +33,20 @@ export function createAllowlistRepo(dbHandle: DatabaseHandle) {
     add(input: { pattern: string; mode: "exact" | "domain" }): number {
       const rule = parseAllowPattern(input);
 
-      if (dialect === "postgresql") {
-        const [row] = db
-          .insert(allowlistRules)
-          .values({
-            pattern: rule.pattern,
-            mode: rule.mode,
-            active: true,
-            createdAt: new Date(),
-          })
-          .onConflictDoUpdate({
-            target: [allowlistRules.pattern, allowlistRules.mode],
-            set: { active: true },
-          })
-          .returning({ id: allowlistRules.id })
-          .all();
-        return row.id;
-      } else {
-        // SQLite: use run() and lastInsertRowid
-        const result = db
-          .insert(allowlistRules)
-          .values({
-            pattern: rule.pattern,
-            mode: rule.mode,
-            active: true,
-            createdAt: new Date(),
-          })
-          .onConflictDoUpdate({
-            target: [allowlistRules.pattern, allowlistRules.mode],
-            set: { active: true },
-          })
-          .run();
-        return Number(result.lastInsertRowid);
-      }
+      const result = db
+        .insert(allowlistRules)
+        .values({
+          pattern: rule.pattern,
+          mode: rule.mode,
+          active: true,
+          createdAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: [allowlistRules.pattern, allowlistRules.mode],
+          set: { active: true },
+        })
+        .run();
+      return Number(result.lastInsertRowid);
     },
 
     list,

@@ -14,7 +14,7 @@ export type TestDb = ReturnType<typeof drizzle<typeof testSchema>>;
 
 export interface DatabaseHandle {
   db: Db | TestDb;
-  raw: Database.Database | { end: () => void };
+  raw: Database.Database;
   close: () => void;
   dialect: "sqlite" | "postgresql";
 }
@@ -43,8 +43,6 @@ export function createSqliteDatabase(
 
   // Use test schema (SQLite-compatible) for in-memory, production schema for file DBs
   const useSchema = dbPath === ":memory:" ? testSchema : schema;
-  console.log(`[DEBUG] createSqliteDatabase: dbPath=${dbPath}, using schema=${dbPath === ":memory:" ? "testSchema" : "schema"}`);
-  console.log(`[DEBUG] testSchema.auditLog.id.config:`, testSchema.auditLog.id.config);
   const db = drizzle(raw, { schema: useSchema });
 
   if (runMigrations) {
@@ -88,7 +86,7 @@ export function createPostgresDatabase(
       const query = db.select(fields);
       return {
         from: (table: any) => {
-          const fromQuery = query.from(table);
+          const fromQuery = query.from(table) as any;
           return {
             where: (condition: any) => {
               const whereQuery = fromQuery.where(condition);
@@ -135,7 +133,7 @@ export function createPostgresDatabase(
           run: () => insertQuery.execute(),
         };
       },
-    },
+    }),
     update: (table: any) => ({
       set: (values: any) => ({
         where: (condition: any) => {
@@ -157,87 +155,22 @@ export function createPostgresDatabase(
     execute: (query: any) => query.execute(),
   };
 
+  return {
+    db: pgQuery as unknown as Db,
+    raw: sql as unknown as Database.Database,
+    close: () => {},
+    dialect: "postgresql",
+  };
+}
+
 /**
  * Creates a unified database interface that works with both SQLite and PostgreSQL.
  * Provides the same interface as better-sqlite3's db object.
  */
-export function createUnifiedDb(handle: DatabaseHandle) {
-  const { db, dialect, query } = handle;
-  const q = query ?? db;
-
-  if (dialect === "sqlite") {
-    // SQLite already has the right interface
-    return db;
-  }
-
-  // PostgreSQL: wrap the query interface to match better-sqlite3
-  return {
-    select: (fields: any) => {
-      const query = q.select(fields);
-      return {
-        from: (table: any) => {
-          const fromQuery = query.from(table);
-          return {
-            where: (condition: any) => {
-              const whereQuery = fromQuery.where(condition);
-              return {
-                orderBy: (order: any) => ({
-                  all: () => whereQuery.orderBy(order).execute(),
-                  get: () => whereQuery.orderBy(order).limit(1).execute().then((rows: any[]) => rows[0]),
-                }),
-                limit: (n: number) => ({
-                  all: () => whereQuery.limit(n).execute(),
-                  get: () => whereQuery.limit(n).limit(1).execute().then((rows: any[]) => rows[0]),
-                }),
-                all: () => whereQuery.execute(),
-                get: () => whereQuery.limit(1).execute().then((rows: any[]) => rows[0]),
-              };
-            },
-            orderBy: (order: any) => ({
-              all: () => fromQuery.orderBy(order).execute(),
-              get: () => fromQuery.orderBy(order).limit(1).execute().then((rows: any[]) => rows[0]),
-            }),
-            all: () => fromQuery.execute(),
-            get: () => fromQuery.limit(1).execute().then((rows: any[]) => rows[0]),
-          };
-        },
-      };
-    },
-    insert: (table: any) => ({
-      values: (values: any) => {
-        const insertQuery = q.insert(table).values(values);
-        return {
-          onConflictDoUpdate: (options: any) => {
-            const conflictQuery = insertQuery.onConflictDoUpdate(options);
-            return {
-              returning: (fields: any) => ({
-                all: () => conflictQuery.returning(fields).execute(),
-                run: () => conflictQuery.execute(),
-              }),
-              run: () => conflictQuery.execute(),
-            };
-          },
-          returning: (fields: any) => ({
-            all: () => insertQuery.returning(fields).execute(),
-          }),
-          run: () => insertQuery.execute(),
-        };
-      }),
-    }),
-    update: (table: any) => ({
-      set: (values: any) => ({
-        where: (condition: any) => ({
-          run: () => q.update(table).set(values).where(condition).execute(),
-        }),
-      }),
-    }),
-    delete: (table: any) => ({
-      where: (condition: any) => ({
-        run: () => q.delete(table).where(condition).execute(),
-      }),
-    }),
-    execute: (query: any) => query.execute(),
-  };
+export function createUnifiedDb(handle: DatabaseHandle): Db {
+  // SQLite returns the drizzle handle directly; PostgreSQL returns the
+  // better-sqlite3-compatible query wrapper built by `createPostgresDatabase`.
+  return handle.db as unknown as Db;
 }
 
 /** Creates the appropriate database based on the URL/path. */

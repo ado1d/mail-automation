@@ -3,7 +3,7 @@ import type { LlmProvider } from "./ai/types";
 import { createOpenAiProvider } from "./ai/openai";
 import { createComposeService, type ComposeService } from "./compose/service";
 import { getConfig, type AppConfig } from "./config";
-import { getDatabase, createUnifiedDb, type DatabaseHandle } from "./db/client";
+import { createDatabase, createUnifiedDb, type DatabaseHandle } from "./db/client";
 import { createGmailClient } from "./mail/gmail-client";
 import { createGmailProvider } from "./mail/gmail";
 import type { MailProvider } from "./mail/types";

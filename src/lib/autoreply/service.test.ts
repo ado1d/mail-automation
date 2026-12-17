@@ -158,7 +158,7 @@ function build(overrides: {
     },
     contacts: createContactsRepo(handle.db),
     messages: createMessagesRepo(handle.db),
-    allowlist: createAllowlistRepo(handle),
+    allowlist: createAllowlistRepo(handle.db),
   };
 
   const service = createAutoReplyService({

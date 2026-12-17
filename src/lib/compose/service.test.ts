@@ -4,6 +4,7 @@ import { createComposeService } from "./service";
 import type { EmailWriter } from "../ai/writer";
 import type { ComposeRequest } from "../ai/prompts";
 import { createDatabase, type DatabaseHandle } from "../db/client";
+import { createAuditRepo } from "../repos/audit";
 import { auditLog as testAuditLog } from "../db/test-schema";
 
 let handle: DatabaseHandle;
