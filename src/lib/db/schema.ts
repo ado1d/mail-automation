@@ -2,28 +2,30 @@ import { sql } from "drizzle-orm";
 import {
   index,
   integer,
-  sqliteTable,
+  pgTable,
   text,
+  timestamp,
   uniqueIndex,
-} from "drizzle-orm/sqlite-core";
+  uuid,
+} from "drizzle-orm/pg-core";
 
-const now = sql`(unixepoch() * 1000)`;
+const now = sql`now()`;
 
 /** Connected Gmail accounts. The refresh token is stored sealed (AES-256-GCM). */
-export const accounts = sqliteTable(
+export const accounts = pgTable(
   "accounts",
   {
-    id: text("id").primaryKey(),
+    id: uuid("id").primaryKey().defaultRandom(),
     email: text("email").notNull(),
     refreshToken: text("refresh_token").notNull(),
     scopes: text("scopes").notNull(),
     status: text("status", { enum: ["connected", "revoked"] })
       .notNull()
       .default("connected"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
-    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    updatedAt: timestamp("updated_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
   },
@@ -31,24 +33,24 @@ export const accounts = sqliteTable(
 );
 
 /** Key/value runtime configuration, values stored as JSON. */
-export const settings = sqliteTable("settings", {
+export const settings = pgTable("settings", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
-  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+  updatedAt: timestamp("updated_at", { mode: "date", withTimezone: true })
     .notNull()
     .default(now),
 });
 
 /** Append-only record of every meaningful action. */
-export const auditLog = sqliteTable(
+export const auditLog = pgTable(
   "audit_log",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: uuid("id").primaryKey().defaultRandom(),
     actor: text("actor").notNull(),
     action: text("action").notNull(),
     subjectId: text("subject_id"),
     detail: text("detail").notNull().default("{}"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
   },
@@ -56,22 +58,25 @@ export const auditLog = sqliteTable(
 );
 
 /** People and organisations you correspond with. */
-export const contacts = sqliteTable(
+export const contacts = pgTable(
   "contacts",
   {
-    id: text("id").primaryKey(),
+    id: uuid("id").primaryKey().defaultRandom(),
     email: text("email").notNull(),
     name: text("name"),
     /** Per-address override; allowlist rules cover whole domains. */
     allowlisted: integer("allowlisted", { mode: "boolean" })
       .notNull()
-      .default(false),
+      .default(0),
     notes: text("notes"),
-    lastContactedAt: integer("last_contacted_at", { mode: "timestamp_ms" }),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    lastContactedAt: timestamp("last_contacted_at", {
+      mode: "date",
+      withTimezone: true,
+    }),
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
-    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    updatedAt: timestamp("updated_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
   },
@@ -79,19 +84,22 @@ export const contacts = sqliteTable(
 );
 
 /** Allow rules. `exact` matches one address, `domain` matches that domain only. */
-export const allowlistRules = sqliteTable(
+export const allowlistRules = pgTable(
   "allowlist_rules",
   {
-    id: integer("id").primaryKey({ autoIncrement: true }),
+    id: uuid("id").primaryKey().defaultRandom(),
     pattern: text("pattern").notNull(),
     mode: text("mode", { enum: ["exact", "domain"] }).notNull(),
-    active: integer("active", { mode: "boolean" }).notNull().default(true),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    active: integer("active", { mode: "boolean" }).notNull().default(1),
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
   },
   (table) => [
-    uniqueIndex("allowlist_rules_pattern_mode_idx").on(table.pattern, table.mode),
+    uniqueIndex("allowlist_rules_pattern_mode_idx").on(
+      table.pattern,
+      table.mode,
+    ),
   ],
 );
 
@@ -99,11 +107,11 @@ export const allowlistRules = sqliteTable(
  * Every outbound email attempt, one row from queue to outcome. The unique
  * idempotency key is what stops a retried job from sending twice.
  */
-export const messages = sqliteTable(
+export const messages = pgTable(
   "messages",
   {
-    id: text("id").primaryKey(),
-    accountId: text("account_id")
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
       .notNull()
       .references(() => accounts.id, { onDelete: "cascade" }),
     to: text("to").notNull(),
@@ -141,13 +149,13 @@ export const messages = sqliteTable(
     idempotencyKey: text("idempotency_key").notNull(),
     /** Policy reason code when status is `blocked` or `draft`. */
     blockReason: text("block_reason"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
-    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    updatedAt: timestamp("updated_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
-    sentAt: integer("sent_at", { mode: "timestamp_ms" }),
+    sentAt: timestamp("sent_at", { mode: "date", withTimezone: true }),
   },
   (table) => [
     uniqueIndex("messages_idempotency_idx").on(table.idempotencyKey),
@@ -157,17 +165,17 @@ export const messages = sqliteTable(
 );
 
 /** Reusable composer prompts. `defaults` holds tone, length and grounding. */
-export const savedPrompts = sqliteTable(
+export const savedPrompts = pgTable(
   "saved_prompts",
   {
-    id: text("id").primaryKey(),
+    id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
     promptText: text("prompt_text").notNull(),
     defaults: text("defaults").notNull().default("{}"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
-    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    updatedAt: timestamp("updated_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
   },
@@ -175,13 +183,13 @@ export const savedPrompts = sqliteTable(
 );
 
 /** Durable queue for scheduled sends, digests and campaign steps. */
-export const jobs = sqliteTable(
+export const jobs = pgTable(
   "jobs",
   {
-    id: text("id").primaryKey(),
+    id: uuid("id").primaryKey().defaultRandom(),
     kind: text("kind").notNull(),
     payload: text("payload").notNull().default("{}"),
-    runAt: integer("run_at", { mode: "timestamp_ms" }).notNull(),
+    runAt: timestamp("run_at", { mode: "date", withTimezone: true }).notNull(),
     attempts: integer("attempts").notNull().default(0),
     status: text("status", {
       enum: ["pending", "running", "done", "failed"],
@@ -189,10 +197,10 @@ export const jobs = sqliteTable(
       .notNull()
       .default("pending"),
     lastError: text("last_error"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
-    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    updatedAt: timestamp("updated_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
   },
@@ -203,16 +211,16 @@ export const jobs = sqliteTable(
  * A message held for review. The message row itself carries the content; this
  * table records why it was held and the token an approval must present.
  */
-export const drafts = sqliteTable(
+export const drafts = pgTable(
   "drafts",
   {
-    id: text("id").primaryKey(),
-    messageId: text("message_id")
+    id: uuid("id").primaryKey().defaultRandom(),
+    messageId: uuid("message_id")
       .notNull()
       .references(() => messages.id, { onDelete: "cascade" }),
     reasonBlocked: text("reason_blocked"),
     reviewToken: text("review_token"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
   },
@@ -220,20 +228,20 @@ export const drafts = sqliteTable(
 );
 
 /** A scheduled sequence of emails. */
-export const campaigns = sqliteTable(
+export const campaigns = pgTable(
   "campaigns",
   {
-    id: text("id").primaryKey(),
+    id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
     status: text("status", { enum: ["active", "paused", "done"] })
       .notNull()
       .default("active"),
     /** Optional cron expression for when the campaign starts. */
     scheduleCron: text("schedule_cron"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
-    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    updatedAt: timestamp("updated_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
   },
@@ -241,18 +249,18 @@ export const campaigns = sqliteTable(
 );
 
 /** One step of a campaign. `delayHours` is the wait before this step fires. */
-export const campaignSteps = sqliteTable(
+export const campaignSteps = pgTable(
   "campaign_steps",
   {
-    id: text("id").primaryKey(),
-    campaignId: text("campaign_id")
+    id: uuid("id").primaryKey().defaultRandom(),
+    campaignId: uuid("campaign_id")
       .notNull()
       .references(() => campaigns.id, { onDelete: "cascade" }),
     stepNo: integer("step_no").notNull(),
     delayHours: integer("delay_hours").notNull().default(0),
     /** The prompt template for this step. */
     template: text("template").notNull(),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
   },
@@ -262,26 +270,27 @@ export const campaignSteps = sqliteTable(
 );
 
 /** A contact enrolled in a campaign, with the next step they are due. */
-export const enrollments = sqliteTable(
+export const enrollments = pgTable(
   "enrollments",
   {
-    id: text("id").primaryKey(),
-    campaignId: text("campaign_id")
+    id: uuid("id").primaryKey().defaultRandom(),
+    campaignId: uuid("campaign_id")
       .notNull()
       .references(() => campaigns.id, { onDelete: "cascade" }),
-    contactId: text("contact_id")
+    contactId: uuid("contact_id")
       .notNull()
       .references(() => contacts.id, { onDelete: "cascade" }),
-    nextRunAt: integer("next_run_at", { mode: "timestamp_ms" }).notNull(),
+    nextRunAt: timestamp("next_run_at", { mode: "date", withTimezone: true })
+      .notNull(),
     state: text("state", {
       enum: ["active", "unsubscribed", "completed"],
     })
       .notNull()
       .default("active"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
-    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    updatedAt: timestamp("updated_at", { mode: "date", withTimezone: true })
       .notNull()
       .default(now),
   },
@@ -294,7 +303,8 @@ export const enrollments = sqliteTable(
   ],
 );
 
-export type Account = typeof accounts.$inferSelect;export type NewAccount = typeof accounts.$inferInsert;
+export type Account = typeof accounts.$inferSelect;
+export type NewAccount = typeof accounts.$inferInsert;
 export type AuditEntry = typeof auditLog.$inferSelect;
 export type Contact = typeof contacts.$inferSelect;
 export type AllowlistRule = typeof allowlistRules.$inferSelect;

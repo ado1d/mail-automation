@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { desc } from "drizzle-orm";
 import { createComposeService } from "./service";
 import type { EmailWriter } from "../ai/writer";
 import type { ComposeRequest } from "../ai/prompts";
-import { createAuditRepo } from "../repos/audit";
 import { createDatabase, type DatabaseHandle } from "../db/client";
+import { auditLog as testAuditLog } from "../db/test-schema";
 
 let handle: DatabaseHandle;
 let audit: ReturnType<typeof createAuditRepo>;
@@ -26,7 +27,39 @@ function writer(overrides: Partial<EmailWriter> = {}): EmailWriter {
 
 beforeEach(() => {
   handle = createDatabase(":memory:");
-  audit = createAuditRepo(handle.db);
+  // Create test-specific audit repo using test schema
+  const testAudit = handle.db;
+  audit = {
+    record(input: { actor: string; action: string; subjectId?: string | null; detail?: Record<string, unknown> }): number {
+      const result = testAudit
+        .insert(testAuditLog)
+        .values({
+          actor: input.actor,
+          action: input.action,
+          subjectId: input.subjectId ?? null,
+          detail: JSON.stringify(input.detail ?? {}),
+          createdAt: new Date(),
+        })
+        .run();
+      return Number(result.lastInsertRowid);
+    },
+    recent(limit = 50) {
+      return testAudit
+        .select()
+        .from(testAuditLog)
+        .orderBy(desc(testAuditLog.id))
+        .limit(limit)
+        .all()
+        .map((row) => ({
+          id: row.id,
+          actor: row.actor,
+          action: row.action,
+          subjectId: row.subjectId,
+          detail: JSON.parse(row.detail),
+          createdAt: row.createdAt,
+        }));
+    },
+  };
 });
 
 describe("compose service — generate", () => {

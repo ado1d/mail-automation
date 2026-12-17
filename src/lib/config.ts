@@ -35,6 +35,9 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((value) => value || "http://localhost:3100/api/auth/google/callback"),
+  // PostgreSQL (Neon) — preferred for production
+  DATABASE_URL: z.string().optional(),
+  // SQLite — kept for local dev/tests; ignored when DATABASE_URL is set
   MAIL_DB_PATH: z
     .string()
     .optional()
@@ -107,6 +110,9 @@ export interface AppConfig {
     configured: boolean;
   };
   tokenKey: string;
+  /** PostgreSQL connection string (Neon). If set, used instead of dbPath. */
+  databaseUrl: string | null;
+  /** SQLite file path (legacy/local dev). Ignored when databaseUrl is set. */
   dbPath: string;
   killSwitch: boolean;
   limits: {
@@ -176,6 +182,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       configured: Boolean(data.OPENAI_API_KEY),
     },
     tokenKey: data.MAIL_TOKEN_KEY,
+    databaseUrl: data.DATABASE_URL ?? null,
     dbPath: data.MAIL_DB_PATH,
     killSwitch: data.MAIL_KILL_SWITCH,
     limits: {

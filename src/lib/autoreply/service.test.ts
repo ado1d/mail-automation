@@ -1,14 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { desc } from "drizzle-orm";
 import { createAutoReplyService } from "./service";
 import type { AppConfig } from "../config";
 import type { EmailWriter } from "../ai/writer";
 import type { InboundMessage, InboundThread, MailProvider } from "../mail/types";
 import type { SendService } from "../send/service";
 import { createDatabase, type DatabaseHandle } from "../db/client";
-import { createAuditRepo } from "../repos/audit";
 import { createContactsRepo } from "../repos/contacts";
 import { createMessagesRepo } from "../repos/messages";
 import { createAllowlistRepo } from "../repos/allowlist-rules";
+import { auditLog as testAuditLog } from "../db/test-schema";
 
 const config = {
   killSwitch: false,
@@ -122,11 +123,42 @@ function build(overrides: {
   writer?: EmailWriter;
   enabled?: boolean;
 } = {}) {
+  const testAudit = handle.db;
   const container = {
-    audit: createAuditRepo(handle.db),
+    audit: {
+      record(input: { actor: string; action: string; subjectId?: string | null; detail?: Record<string, unknown> }): number {
+        const result = testAudit
+          .insert(testAuditLog)
+          .values({
+            actor: input.actor,
+            action: input.action,
+            subjectId: input.subjectId ?? null,
+            detail: JSON.stringify(input.detail ?? {}),
+            createdAt: new Date(),
+          })
+          .run();
+        return Number(result.lastInsertRowid);
+      },
+      recent(limit = 50) {
+        return testAudit
+          .select()
+          .from(testAuditLog)
+          .orderBy(desc(testAuditLog.id))
+          .limit(limit)
+          .all()
+          .map((row) => ({
+            id: row.id,
+            actor: row.actor,
+            action: row.action,
+            subjectId: row.subjectId,
+            detail: JSON.parse(row.detail),
+            createdAt: row.createdAt,
+          }));
+      },
+    },
     contacts: createContactsRepo(handle.db),
     messages: createMessagesRepo(handle.db),
-    allowlist: createAllowlistRepo(handle.db),
+    allowlist: createAllowlistRepo(handle),
   };
 
   const service = createAutoReplyService({

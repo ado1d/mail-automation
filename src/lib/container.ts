@@ -3,7 +3,7 @@ import type { LlmProvider } from "./ai/types";
 import { createOpenAiProvider } from "./ai/openai";
 import { createComposeService, type ComposeService } from "./compose/service";
 import { getConfig, type AppConfig } from "./config";
-import { getDatabase, type Db } from "./db/client";
+import { getDatabase, createUnifiedDb, type DatabaseHandle } from "./db/client";
 import { createGmailClient } from "./mail/gmail-client";
 import { createGmailProvider } from "./mail/gmail";
 import type { MailProvider } from "./mail/types";
@@ -55,33 +55,49 @@ export interface Container {
   settings: SettingsRepo;
   jobs: JobsRepo;
   campaigns: CampaignsRepo;
+  /** The underlying database handle, for direct SQL when needed. */
+  dbHandle: DatabaseHandle;
+}
+
+let dbHandle: DatabaseHandle | null = null;
+let container: Container | null = null;
+
+function getDbHandle(config: AppConfig): DatabaseHandle {
+  if (!dbHandle) {
+    if (config.databaseUrl) {
+      dbHandle = createDatabase(config.databaseUrl);
+    } else {
+      dbHandle = createDatabase(config.dbPath);
+    }
+  }
+  return dbHandle;
 }
 
 /** Builds a container over an explicit database handle (used by tests). */
-export function createContainer(config: AppConfig, db: Db): Container {
+export function createContainer(config: AppConfig, handle: DatabaseHandle): Container {
+  const unifiedDb = createUnifiedDb(handle);
   return {
     config,
-    accounts: createAccountsRepo(db, config.tokenKey),
-    allowlist: createAllowlistRepo(db),
-    audit: createAuditRepo(db),
-    contacts: createContactsRepo(db),
-    messages: createMessagesRepo(db),
-    drafts: createDraftsRepo(db),
-    savedPrompts: createSavedPromptsRepo(db),
-    settings: createSettingsRepo(db),
-    jobs: createJobsRepo(db),
-    campaigns: createCampaignsRepo(db),
+    accounts: createAccountsRepo(unifiedDb, config.tokenKey),
+    allowlist: createAllowlistRepo(unifiedDb),
+    audit: createAuditRepo(unifiedDb),
+    contacts: createContactsRepo(unifiedDb),
+    messages: createMessagesRepo(unifiedDb),
+    drafts: createDraftsRepo(unifiedDb),
+    savedPrompts: createSavedPromptsRepo(unifiedDb),
+    settings: createSettingsRepo(unifiedDb),
+    jobs: createJobsRepo(unifiedDb),
+    campaigns: createCampaignsRepo(unifiedDb),
+    dbHandle: handle,
   };
 }
-
-let container: Container | null = null;
 
 export function getContainer(): Container {
   if (!container) {
     const config = getConfig();
     setLogLevel(config.logLevel);
-    const { db } = getDatabase(config.dbPath);
-    container = createContainer(config, db);
+    const handle = getDbHandle(config);
+    container = createContainer(config, handle);
   }
   return container;
 }

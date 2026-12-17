@@ -21,7 +21,14 @@ export async function GET(): Promise<Response> {
   } catch (error) {
     logger.error("health check failed", {
       reason: error instanceof Error ? error.message : "unknown error",
+      stack: error instanceof Error ? error.stack : undefined,
     });
-    return Response.json({ ok: false }, { status: 503 });
+    return Response.json(
+      {
+        ok: false,
+        error: error instanceof Error ? error.message : "unknown error",
+      },
+      { status: 503 },
+    );
   }
 }

@@ -1,5 +1,5 @@
-import { eq } from "drizzle-orm";
-import type { Db } from "../db/client";
+import { eq, desc, asc, sql } from "drizzle-orm";
+import type { DatabaseHandle } from "../db/client";
 import { accounts } from "../db/schema";
 import { openSecret, sealSecret } from "../security/crypto";
 
@@ -22,81 +22,116 @@ export interface AccountSummary {
  * Account storage. The refresh token never leaves this module in plaintext
  * except through {@link AccountsRepo.getRefreshToken}.
  */
-export function createAccountsRepo(db: Db, tokenKey: string) {
+export function createAccountsRepo(dbHandle: DatabaseHandle) {
+  const q = dbHandle.query ?? dbHandle.db;
+  const dialect = dbHandle.dialect;
+
+  // Helper to execute queries for both dialects
+  const exec = async (query: any) => {
+    if (dialect === "postgresql") {
+      return query.execute();
+    }
+    return query;
+  };
+
+  const getOne = async (query: any) => {
+    if (dialect === "postgresql") {
+      const rows = await query.limit(1).execute();
+      return rows[0];
+    }
+    return query.get();
+  };
+
+  const getAll = async (query: any) => {
+    if (dialect === "postgresql") {
+      return query.execute();
+    }
+    return query.all();
+  };
+
+  const runMut = async (query: any) => {
+    if (dialect === "postgresql") {
+      return query.execute();
+    }
+    return query.run();
+  };
+
   return {
     upsert(input: AccountInput): void {
-      const sealed = sealSecret(input.refreshToken, tokenKey);
+      const sealed = sealSecret(input.refreshToken, config.tokenKey);
       const now = new Date();
 
-      db.insert(accounts)
-        .values({
-          id: input.id,
-          email: input.email,
-          refreshToken: sealed,
-          scopes: input.scopes,
-          status: "connected",
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoUpdate({
-          target: accounts.id,
-          set: {
+      runMut(
+        q.insert(accounts)
+          .values({
+            id: input.id,
             email: input.email,
             refreshToken: sealed,
             scopes: input.scopes,
             status: "connected",
+            createdAt: now,
             updatedAt: now,
-          },
-        })
-        .run();
+          })
+          .onConflictDoUpdate({
+            target: accounts.id,
+            set: {
+              email: input.email,
+              refreshToken: sealed,
+              scopes: input.scopes,
+              status: "connected",
+              updatedAt: now,
+            },
+          })
+      );
     },
 
-    getRefreshToken(id: string): string {
-      const row = db
-        .select({ refreshToken: accounts.refreshToken })
-        .from(accounts)
-        .where(eq(accounts.id, id))
-        .get();
+    getRefreshToken: async (id: string): Promise<string> => {
+      const row = await getOne(
+        q.select({ refreshToken: accounts.refreshToken })
+          .from(accounts)
+          .where(eq(accounts.id, id))
+      );
 
       if (!row) throw new Error(`account not found: ${id}`);
-      return openSecret(row.refreshToken, tokenKey);
+      return openSecret(row.refreshToken, config.tokenKey);
     },
 
-    findByEmail(email: string): AccountSummary | null {
-      const row = db
-        .select()
-        .from(accounts)
-        .where(eq(accounts.email, email))
-        .get();
+    findByEmail: async (email: string): Promise<AccountSummary | null> => {
+      const row = await getOne(
+        q.select()
+          .from(accounts)
+          .where(eq(accounts.email, email))
+      );
       return row ? toSummary(row) : null;
     },
 
-    list(): AccountSummary[] {
-      return db
-        .select()
-        .from(accounts)
-        .orderBy(accounts.createdAt)
-        .all()
-        .map(toSummary);
+    async list(): Promise<AccountSummary[]> {
+      const rows = await getAll(
+        q.select()
+          .from(accounts)
+          .orderBy(accounts.createdAt)
+      );
+      return rows.map(toSummary);
     },
 
     markRevoked(id: string): void {
-      db.update(accounts)
-        .set({ status: "revoked", updatedAt: new Date() })
-        .where(eq(accounts.id, id))
-        .run();
+      runMut(
+        q.update(accounts)
+          .set({ status: "revoked", updatedAt: new Date() })
+          .where(eq(accounts.id, id))
+      );
     },
   };
 }
 
-export type AccountsRepo = ReturnType<typeof createAccountsRepo>;
-
-function toSummary(row: typeof accounts.$inferSelect): AccountSummary {
+function toSummary(row: any): AccountSummary {
   return {
     id: row.id,
     email: row.email,
     scopes: row.scopes.split(" ").filter(Boolean),
     status: row.status,
-    updatedAt: row.updatedAt,
+    updatedAt: new Date(row.updatedAt),
   };
 }
+
+export type AccountsRepo = ReturnType<typeof createAccountsRepo>;
