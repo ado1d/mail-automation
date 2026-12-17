@@ -3,7 +3,7 @@ import type { LlmProvider } from "./ai/types";
 import { createOpenAiProvider } from "./ai/openai";
 import { createComposeService, type ComposeService } from "./compose/service";
 import { getConfig, type AppConfig } from "./config";
-import { createDatabase, createUnifiedDb, type DatabaseHandle } from "./db/client";
+import { createSqliteDatabase, getSyncDb, type DatabaseHandle } from "./db/client";
 import { createGmailClient } from "./mail/gmail-client";
 import { createGmailProvider } from "./mail/gmail";
 import type { MailProvider } from "./mail/types";
@@ -65,29 +65,30 @@ let container: Container | null = null;
 function getDbHandle(config: AppConfig): DatabaseHandle {
   if (!dbHandle) {
     if (config.databaseUrl) {
-      dbHandle = createDatabase(config.databaseUrl);
-    } else {
-      dbHandle = createDatabase(config.dbPath);
+      throw new Error(
+        "PostgreSQL runtime wiring lands in PR2b. For now run on SQLite with MAIL_DB_PATH (DATABASE_URL is unset by default).",
+      );
     }
+    dbHandle = createSqliteDatabase(config.dbPath);
   }
   return dbHandle;
 }
 
 /** Builds a container over an explicit database handle (used by tests). */
 export function createContainer(config: AppConfig, handle: DatabaseHandle): Container {
-  const unifiedDb = createUnifiedDb(handle);
+  const db = getSyncDb(handle);
   return {
     config,
-    accounts: createAccountsRepo(unifiedDb, config.tokenKey),
-    allowlist: createAllowlistRepo(unifiedDb),
-    audit: createAuditRepo(unifiedDb),
-    contacts: createContactsRepo(unifiedDb),
-    messages: createMessagesRepo(unifiedDb),
-    drafts: createDraftsRepo(unifiedDb),
-    savedPrompts: createSavedPromptsRepo(unifiedDb),
-    settings: createSettingsRepo(unifiedDb),
-    jobs: createJobsRepo(unifiedDb),
-    campaigns: createCampaignsRepo(unifiedDb),
+    accounts: createAccountsRepo(db, config.tokenKey),
+    allowlist: createAllowlistRepo(db),
+    audit: createAuditRepo(db),
+    contacts: createContactsRepo(db),
+    messages: createMessagesRepo(db),
+    drafts: createDraftsRepo(db),
+    savedPrompts: createSavedPromptsRepo(db),
+    settings: createSettingsRepo(db),
+    jobs: createJobsRepo(db),
+    campaigns: createCampaignsRepo(db),
     dbHandle: handle,
   };
 }

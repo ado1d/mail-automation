@@ -193,6 +193,10 @@ with a rollback; see `docs/neon-postgres.md`. The cutover phase switches
 `DATABASE_URL` to Neon and retires the SQLite fallback; until then the app can
 run on SQLite.
 
+PR2a adds the `pg`/Pool + node-postgres client and keeps the runtime on SQLite;
+async repository wiring lands in PR2b. Leave `DATABASE_URL` unset until then
+(the container reports a clear error if it is set).
+
 ### The layering rule
 
 `app/` (thin routes) → `lib/` services → `lib/repos` → `lib/clients`. No module

@@ -35,9 +35,9 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((value) => value || "http://localhost:3100/api/auth/google/callback"),
-  // PostgreSQL (Neon) — preferred for production
+  // PostgreSQL (Neon) — wiring lands in PR2b; unset to run on SQLite
   DATABASE_URL: z.string().optional(),
-  // SQLite — kept for local dev/tests; ignored when DATABASE_URL is set
+  // SQLite — runtime path in PR2a, test fixture, and migration source
   MAIL_DB_PATH: z
     .string()
     .optional()
@@ -110,9 +110,9 @@ export interface AppConfig {
     configured: boolean;
   };
   tokenKey: string;
-  /** PostgreSQL connection string (Neon). If set, used instead of dbPath. */
+  /** PostgreSQL URL (reserved; runtime wiring lands in PR2b). */
   databaseUrl: string | null;
-  /** SQLite file path (legacy/local dev). Ignored when databaseUrl is set. */
+  /** SQLite path used by the runtime in PR2a, tests, and the migration source. */
   dbPath: string;
   killSwitch: boolean;
   limits: {

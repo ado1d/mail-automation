@@ -1,25 +1,35 @@
 import Database from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
-import { migrate } from "drizzle-orm/better-sqlite3/migrator";
-import { neon } from "@neondatabase/serverless";
-import { drizzle as drizzlePg } from "drizzle-orm/neon-http";
-import { migrate as migratePg } from "drizzle-orm/neon-http/migrator";
+import { drizzle as drizzleSqlite } from "drizzle-orm/better-sqlite3";
+import { migrate as migrateSqlite } from "drizzle-orm/better-sqlite3/migrator";
+import { drizzle } from "drizzle-orm/node-postgres";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
 import fs from "node:fs";
 import path from "node:path";
 import * as schema from "./schema";
+import * as pgSchema from "./schema.pg";
 import * as testSchema from "./test-schema";
 
-export type Db = ReturnType<typeof drizzle<typeof schema>>;
-export type TestDb = ReturnType<typeof drizzle<typeof testSchema>>;
+export type Db = ReturnType<typeof drizzleSqlite<typeof schema>>;
+export type TestDb = ReturnType<typeof drizzleSqlite<typeof testSchema>>;
+export type PgDb = NodePgDatabase<typeof pgSchema>;
 
-export interface DatabaseHandle {
+export interface SqliteDatabaseHandle {
   db: Db | TestDb;
   raw: Database.Database;
   close: () => void;
-  dialect: "sqlite" | "postgresql";
+  dialect: "sqlite";
 }
 
-const MIGRATIONS_FOLDER = path.join(process.cwd(), "drizzle");
+export interface PostgresDatabaseHandle {
+  db: PgDb;
+  pool: Pool;
+  close: () => Promise<void>;
+  dialect: "postgresql";
+}
+
+export type DatabaseHandle = SqliteDatabaseHandle;
+
 const SQLITE_MIGRATIONS_FOLDER = path.join(process.cwd(), "drizzle-sqlite");
 
 /**
@@ -29,7 +39,7 @@ const SQLITE_MIGRATIONS_FOLDER = path.join(process.cwd(), "drizzle-sqlite");
 export function createSqliteDatabase(
   dbPath: string,
   { runMigrations = true }: { runMigrations?: boolean } = {},
-): DatabaseHandle {
+): SqliteDatabaseHandle {
   if (dbPath !== ":memory:") {
     fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
   }
@@ -43,157 +53,54 @@ export function createSqliteDatabase(
 
   // Use test schema (SQLite-compatible) for in-memory, production schema for file DBs
   const useSchema = dbPath === ":memory:" ? testSchema : schema;
-  const db = drizzle(raw, { schema: useSchema });
+  const db = drizzleSqlite(raw, { schema: useSchema });
 
   if (runMigrations) {
-    migrate(db, { migrationsFolder: SQLITE_MIGRATIONS_FOLDER });
+    migrateSqlite(db, { migrationsFolder: SQLITE_MIGRATIONS_FOLDER });
   }
 
   return { db, raw, close: () => raw.close(), dialect: "sqlite" };
 }
 
 /**
- * Opens a Neon PostgreSQL database connection.
- * Uses DATABASE_URL from environment.
+ * Opens a Neon PostgreSQL database with a pg Pool and Drizzle's node-postgres
+ * driver. Queries are async; use db.transaction(...) for atomic units of work.
+ * Migrations are explicit (`npm run db:migrate`) and are not run here.
  */
 export function createPostgresDatabase(
   databaseUrl: string,
-  { runMigrations = true }: { runMigrations?: boolean } = {},
-): DatabaseHandle {
-  const sql = neon(databaseUrl);
-  const db = drizzlePg(sql, { schema });
-
-  if (runMigrations) {
-    migratePg(db, { migrationsFolder: MIGRATIONS_FOLDER });
-  }
-
-  // Helper functions to avoid parsing issues with chained method calls in arrow functions
-  function makeUpdateRun(table: any, values: any, condition: any) {
-    const updateQuery = db.update(table);
-    const setQuery = updateQuery.set(values);
-    const whereQuery = setQuery.where(condition);
-    return () => whereQuery.execute();
-  }
-  function makeDeleteRun(table: any, condition: any) {
-    const deleteQuery = db.delete(table);
-    const whereQuery = deleteQuery.where(condition);
-    return () => whereQuery.execute();
-  }
-
-  // Create a unified query interface that works with both dialects
-  const pgQuery: Record<string, any> = {
-    select: (fields: any) => {
-      const query = db.select(fields);
-      return {
-        from: (table: any) => {
-          const fromQuery = query.from(table) as any;
-          return {
-            where: (condition: any) => {
-              const whereQuery = fromQuery.where(condition);
-              return {
-                orderBy: (order: any) => ({
-                  all: () => whereQuery.orderBy(order).execute(),
-                  get: () => whereQuery.orderBy(order).limit(1).execute().then((rows: any[]) => rows[0]),
-                }),
-                limit: (n: number) => ({
-                  all: () => whereQuery.limit(n).execute(),
-                  get: () => whereQuery.limit(n).limit(1).execute().then((rows: any[]) => rows[0]),
-                }),
-                all: () => whereQuery.execute(),
-                get: () => whereQuery.limit(1).execute().then((rows: any[]) => rows[0]),
-              };
-            },
-            orderBy: (order: any) => ({
-              all: () => fromQuery.orderBy(order).execute(),
-              get: () => fromQuery.orderBy(order).limit(1).execute().then((rows: any[]) => rows[0]),
-            }),
-            all: () => fromQuery.execute(),
-            get: () => fromQuery.limit(1).execute().then((rows: any[]) => rows[0]),
-          };
-        },
-      };
-    },
-    insert: (table: any) => ({
-      values: (values: any) => {
-        const insertQuery = db.insert(table).values(values);
-        return {
-          onConflictDoUpdate: (options: any) => {
-            const conflictQuery = insertQuery.onConflictDoUpdate(options);
-            return {
-              returning: (fields: any) => ({
-                all: () => conflictQuery.returning(fields).execute(),
-                run: () => conflictQuery.execute(),
-              }),
-              run: () => conflictQuery.execute(),
-            };
-          },
-          returning: (fields: any) => ({
-            all: () => insertQuery.returning(fields).execute(),
-          }),
-          run: () => insertQuery.execute(),
-        };
-      },
-    }),
-    update: (table: any) => ({
-      set: (values: any) => ({
-        where: (condition: any) => {
-          const updateQuery = db.update(table);
-          const setQuery = updateQuery.set(values);
-          const whereQuery = setQuery.where(condition);
-          return { run: () => whereQuery.execute() };
-        },
-      }),
-    }),
-    delete: (table: any) => ({
-      where: (condition: any) => {
-        const deleteQuery = db.delete(table);
-        const whereQuery = deleteQuery.where(condition);
-        return { run: () => whereQuery.execute() };
-      },
-    }),
-    // Direct query execution for raw SQL
-    execute: (query: any) => query.execute(),
-  };
+): PostgresDatabaseHandle {
+  const pool = new Pool({ connectionString: databaseUrl });
+  const db = drizzle(pool, { schema: pgSchema });
 
   return {
-    db: pgQuery as unknown as Db,
-    raw: sql as unknown as Database.Database,
-    close: () => {},
+    db,
+    pool,
+    close: async () => {
+      await pool.end();
+    },
     dialect: "postgresql",
   };
 }
 
-/**
- * Creates a unified database interface that works with both SQLite and PostgreSQL.
- * Provides the same interface as better-sqlite3's db object.
- */
-export function createUnifiedDb(handle: DatabaseHandle): Db {
-  // SQLite returns the drizzle handle directly; PostgreSQL returns the
-  // better-sqlite3-compatible query wrapper built by `createPostgresDatabase`.
-  return handle.db as unknown as Db;
-}
-
-/** Creates the appropriate database based on the URL/path. */
-export function createDatabase(
-  connectionString: string,
-  { runMigrations = true }: { runMigrations?: boolean } = {},
-): DatabaseHandle {
-  if (connectionString.startsWith("postgresql://") || connectionString.startsWith("postgres://")) {
-    return createPostgresDatabase(connectionString, { runMigrations });
+/** Creates the SQLite/test handle. PostgreSQL URLs use createPostgresDatabase. */
+export function createDatabase(connectionString: string): DatabaseHandle {
+  if (
+    connectionString.startsWith("postgresql://") ||
+    connectionString.startsWith("postgres://")
+  ) {
+    throw new Error(
+      "PostgreSQL URLs must use createPostgresDatabase(); createDatabase is the SQLite/test handle.",
+    );
   }
-  return createSqliteDatabase(connectionString, { runMigrations });
+  return createSqliteDatabase(connectionString);
 }
 
-let singleton: DatabaseHandle | null = null;
-
-/** Process-wide handle, opened lazily from DATABASE_URL or MAIL_DB_PATH. */
-export function getDatabase(connectionString: string): DatabaseHandle {
-  if (!singleton) singleton = createDatabase(connectionString);
-  return singleton;
-}
-
-/** Test helper: closes and forgets the singleton. */
-export function resetDatabaseForTests(): void {
-  singleton?.close();
-  singleton = null;
+/**
+ * PR2a compatibility: repositories are still synchronous. Returns the SQLite
+ * Drizzle handle; PostgreSQL handles are a separate type until the async repo
+ * layer lands.
+ */
+export function getSyncDb(handle: DatabaseHandle): Db {
+  return handle.db as unknown as Db;
 }
