@@ -37,6 +37,9 @@ export interface MigrationReport {
 
 export class MigrationError extends Error {}
 
+// Transaction-scoped advisory lock: only one live migration per target.
+const MIGRATION_LOCK_ID = 7412001;
+
 function createBackup(
   sourcePath: string,
   log: (message: string) => void,
@@ -233,6 +236,16 @@ export async function runMigration(
 
     await client.query("BEGIN");
     inTransaction = true;
+
+    const lock = await client.query<{ acquired: boolean }>(
+      "SELECT pg_try_advisory_xact_lock($1) AS acquired",
+      [MIGRATION_LOCK_ID],
+    );
+    if (!lock.rows[0]?.acquired) {
+      throw new MigrationError(
+        "Another migration holds the target lock; wait for it to finish and retry.",
+      );
+    }
 
     const result = await migrateAll(
       client,

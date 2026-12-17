@@ -212,6 +212,8 @@ export const jobs = pgTable(
 /**
  * A message held for review. The message row itself carries the content; this
  * table records why it was held and the token an approval must present.
+ * Multiple rows per message are allowed (matching the SQLite source); enforce
+ * a one-active-draft invariant in the service if that is required.
  */
 export const drafts = pgTable(
   "drafts",

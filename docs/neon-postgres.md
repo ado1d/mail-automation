@@ -96,6 +96,11 @@ rows: verification still requires an exact full match, so it is only safe for a
 re-run of the same source onto an identical target. For a partial or extra-row
 target, reset/truncate the target deliberately first.
 
+If the process dies after `COMMIT` but before reporting success, re-run
+`npm run verify:data` to confirm the target rather than assuming nothing was
+written. The migration takes a transaction-scoped advisory lock, so only one
+live migration runs at a time; a concurrent run fails fast with a lock error.
+
 Cutover (pointing the app runtime at Neon and restarting) is a separate phase.
 Do not set `DATABASE_URL` for the running app until the PostgreSQL runtime is
 wired; until then the app continues on SQLite.
