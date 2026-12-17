@@ -45,6 +45,10 @@ yarn-error.log*
 /.secrets/
 *client_secret*.json
 
+# JVM crash logs
+hs_err_pid*.log
+replay_pid*.log
+
 # local data (sqlite)
 /data
 
