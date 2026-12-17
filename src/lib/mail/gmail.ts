@@ -162,6 +162,33 @@ function toMailError(error: unknown): MailProviderError {
   );
 }
 
+/**
+ * Runs `run` over `items` with at most `limit` promises in flight, preserving
+ * the input order in the result.
+ */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+
+  const workers = Array.from(
+    { length: Math.min(limit, items.length) },
+    async () => {
+      for (;;) {
+        const index = next++;
+        if (index >= items.length) return;
+        results[index] = await run(items[index]);
+      }
+    },
+  );
+
+  await Promise.all(workers);
+  return results;
+}
+
 export function createGmailProvider({
   gmail,
   from,
@@ -239,15 +266,17 @@ export function createGmailProvider({
           .map((message) => message.id)
           .filter((id): id is string => Boolean(id));
 
-        const messages: InboundMessage[] = [];
-        for (const id of ids) {
+        // Fetching each message one after another turns a 40-message thread
+        // list into 40 round trips. Bound the concurrency so the burst stays
+        // within Gmail's rate limits, and keep the input order in the result.
+        const messages = await mapWithConcurrency(ids, 8, async (id) => {
           const full = await gmail.users.messages.get({
             userId: "me",
             id,
             format: "full",
           });
-          messages.push(toInboundMessage(full.data));
-        }
+          return toInboundMessage(full.data);
+        });
 
         return messages;
       } catch (error) {
