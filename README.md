@@ -159,8 +159,10 @@ src/
     config.ts                 Zod-validated environment
     container.ts              composition root
     db/
-      client.ts               SQLite + pragmas + migrations
-      schema.ts               Drizzle schema
+      client.ts               SQLite client + pragmas (migration source)
+      schema.ts               SQLite schema (migration source)
+      schema.pg.ts            PostgreSQL runtime schema
+      migration/              SQLite → PostgreSQL tooling
     documents/                parse, extract, batch send
     drafts/                   the review-queue service
     logging/                  structured logger
@@ -176,8 +178,20 @@ src/
     security/crypto.ts        AES-256-GCM sealing for refresh tokens
     send/service.ts           the send path
     settings/                 the operator-adjustable settings
-drizzle/                      generated SQL migrations
+drizzle-pg/                   PostgreSQL baseline migrations
+drizzle-sqlite/               SQLite source migrations
+drizzle-stale-all-uuid/       quarantined pre-migration PG baseline (not used)
 ```
+
+## Database
+
+Runtime target: Neon PostgreSQL. The runtime schema is
+`src/lib/db/schema.pg.ts` and the baseline is in `drizzle-pg/`. SQLite
+(`data/mail.db`) is the one-time migration source.
+`scripts/migrate-sqlite-to-pg.ts` validates, batches, verifies, and can dry-run
+with a rollback; see `docs/neon-postgres.md`. The cutover phase switches
+`DATABASE_URL` to Neon and retires the SQLite fallback; until then the app can
+run on SQLite.
 
 ### The layering rule
 

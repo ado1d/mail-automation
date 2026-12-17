@@ -1,168 +1,148 @@
 #!/usr/bin/env node
-/**
- * Data migration: SQLite → PostgreSQL (Neon)
- *
- * Usage:
- *   DATABASE_URL="postgresql://..." npx tsx scripts/migrate-sqlite-to-pg.ts
- *
- * Requires:
- *   - Local SQLite database at ./data/mail.db (or MAIL_DB_PATH)
- *   - DATABASE_URL env var pointing to Neon PostgreSQL
- */
+import { loadEnvFiles } from "../src/lib/db/migration/env";
+import { runMigration } from "../src/lib/db/migration/run";
 
-import Database from "better-sqlite3";
-import { neon } from "@neondatabase/serverless";
-import fs from "node:fs";
-import path from "node:path";
+interface Args {
+  dryRun: boolean;
+  verifyOnly: boolean;
+  skipBackup: boolean;
+  force: boolean;
+  batchSize: number;
+  source?: string;
+  target?: string;
+  help: boolean;
+}
 
-function loadEnv() {
-  const envPath = path.join(process.cwd(), ".env.local");
-  if (fs.existsSync(envPath)) {
-    const text = fs.readFileSync(envPath, "utf8");
-    for (const line of text.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const idx = trimmed.indexOf("=");
-      if (idx < 0) continue;
-      const key = trimmed.slice(0, idx).trim();
-      let value = trimmed.slice(idx + 1).trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
+function printHelp(): void {
+  console.log(`
+Usage: tsx scripts/migrate-sqlite-to-pg.ts [options]
+
+Options:
+  --dry-run              Run in a transaction, verify, then roll back.
+  --verify-only          Compare the source and target without writing.
+  --batch-size=<n>       Rows per INSERT batch (default: 500).
+  --skip-backup          Do not create a SQLite backup (not recommended).
+  --force                Bypass the non-empty target guard (dangerous). Verification still requires an exact full match, so this only safely re-runs the same source onto an identical target; it does not delete extra rows.
+  --source=<path>        SQLite source (default: $MAIL_DB_PATH or ./data/mail.db).
+  --target=<url>         PostgreSQL target (direct/unpooled URL). Prefer the
+                         environment: putting a password here exposes it in
+                         shell history and the process list.
+  --help                 Show this help.
+
+Target URL:
+  Set NEON_DIRECT_URL or DATABASE_URL_UNPOOLED. The pooled DATABASE_URL is
+  for the app runtime, not migrations.
+
+Backup behavior:
+  A live run creates a consistent backup and migrates from that snapshot.
+  Dry runs and --verify-only do not create a backup. --skip-backup is only
+  for a deliberate run against a quiesced source.
+`);
+}
+
+function parseArgs(argv: string[]): Args {
+  const args: Args = {
+    dryRun: false,
+    verifyOnly: false,
+    skipBackup: false,
+    force: false,
+    batchSize: 500,
+    help: false,
+  };
+
+  for (const argument of argv) {
+    if (argument === "--dry-run") args.dryRun = true;
+    else if (argument === "--verify-only") args.verifyOnly = true;
+    else if (argument === "--skip-backup") args.skipBackup = true;
+    else if (argument === "--force") args.force = true;
+    else if (argument === "--help") args.help = true;
+    else if (argument.startsWith("--batch-size=")) {
+      const value = Number(argument.slice("--batch-size=".length));
+      if (!Number.isInteger(value) || value <= 0) {
+        throw new Error("--batch-size must be a positive integer");
       }
-      if (!process.env[key]) process.env[key] = value;
+      args.batchSize = value;
+    } else if (argument.startsWith("--source=")) {
+      args.source = argument.slice("--source=".length);
+    } else if (argument.startsWith("--target=")) {
+      args.target = argument.slice("--target=".length);
+    } else {
+      throw new Error(`Unknown argument: ${argument}`);
     }
+  }
+
+  return args;
+}
+
+function describeTarget(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return "<invalid target URL>";
   }
 }
 
-loadEnv();
+async function main(): Promise<void> {
+  loadEnvFiles(".env.local");
 
-const sqlitePath = process.env.MAIL_DB_PATH || "./data/mail.db";
-const pgUrl = process.env.DATABASE_URL;
+  const args = parseArgs(process.argv.slice(2));
 
-if (!pgUrl) {
-  console.error("DATABASE_URL not set");
-  process.exit(1);
-}
-
-if (!fs.existsSync(sqlitePath)) {
-  console.error(`SQLite database not found at ${sqlitePath}`);
-  process.exit(1);
-}
-
-const sqlite = new Database(sqlitePath, { readonly: true });
-const pg = neon(pgUrl);
-
-const tables = [
-  "accounts",
-  "settings",
-  "audit_log",
-  "contacts",
-  "allowlist_rules",
-  "jobs",
-  "messages",
-  "saved_prompts",
-  "drafts",
-  "campaigns",
-  "campaign_steps",
-  "enrollments",
-];
-
-async function migrateTable(table: string) {
-  console.log(`\n--- Migrating ${table} ---`);
-
-  const rows = sqlite.prepare(`SELECT * FROM ${table}`).all() as Record<
-    string,
-    unknown
-  >[];
-
-  if (rows.length === 0) {
-    console.log(`  ${table}: 0 rows (skipping)`);
+  if (args.help) {
+    printHelp();
     return;
   }
 
-  console.log(`  ${table}: ${rows.length} rows`);
+  if (args.dryRun && args.verifyOnly) {
+    throw new Error("--dry-run and --verify-only are mutually exclusive");
+  }
 
-  // Build INSERT with ON CONFLICT DO NOTHING for unique columns
-  const columns = Object.keys(rows[0]);
-  const placeholders = columns.map((_, i) => `$${i + 1}`).join(", ");
-  const columnList = columns.map((c) => `"${c}"`).join(", ");
+  const source = args.source ?? process.env.MAIL_DB_PATH ?? "./data/mail.db";
+  const target =
+    args.target ??
+    process.env.NEON_DIRECT_URL ??
+    process.env.DATABASE_URL_UNPOOLED;
 
-  // Check for unique constraints to build ON CONFLICT
-  let conflictClause = "";
-  if (table === "accounts") conflictClause = 'ON CONFLICT ("email") DO NOTHING';
-  else if (table === "contacts") conflictClause = 'ON CONFLICT ("email") DO NOTHING';
-  else if (table === "allowlist_rules")
-    conflictClause = 'ON CONFLICT ("pattern", "mode") DO NOTHING';
-  else if (table === "saved_prompts") conflictClause = 'ON CONFLICT ("name") DO NOTHING';
-  else if (table === "campaigns") conflictClause = 'ON CONFLICT ("name") DO NOTHING';
-  else if (table === "enrollments")
-    conflictClause = 'ON CONFLICT ("campaign_id", "contact_id") DO NOTHING';
-  else if (table === "campaign_steps")
-    conflictClause = 'ON CONFLICT ("campaign_id", "step_no") DO NOTHING';
-  else if (table === "messages") conflictClause = 'ON CONFLICT ("idempotency_key") DO NOTHING';
-  else if (table === "settings") conflictClause = 'ON CONFLICT ("key") DO NOTHING';
-  else if (table === "drafts") conflictClause = 'ON CONFLICT ("message_id") DO NOTHING';
-
-  const sql = `INSERT INTO "${table}" (${columnList}) VALUES (${placeholders}) ${conflictClause} RETURNING 1`;
-
-  let success = 0;
-  let skipped = 0;
-  let failed = 0;
-
-  for (const row of rows) {
-    const values = columns.map((col) => {
-      let val = row[col];
-      // Convert SQLite integers to proper types
-      if (typeof val === "number" && Number.isInteger(val)) {
-        // Keep as number for integer columns
-      }
-      // Convert timestamps from milliseconds to ISO strings for PostgreSQL
-      if (
-        typeof val === "number" &&
-        val > 1e12 &&
-        (col.endsWith("_at") || col.endsWith("At") || col === "runAt")
-      ) {
-        val = new Date(val).toISOString();
-      }
-      return val;
-    });
-
-    try {
-      const result = await pg.query(sql, values);
-      if (result.length === 0) skipped++;
-      else success++;
-    } catch (err) {
-      failed++;
-      console.error(`    Failed row:`, err);
-      console.error(`    Values:`, values);
-    }
+  if (!target) {
+    console.error(
+      "Target PostgreSQL URL not set. Set NEON_DIRECT_URL (preferred, direct/unpooled) or DATABASE_URL_UNPOOLED. The pooled DATABASE_URL is for the app runtime, not migrations.",
+    );
+    process.exitCode = 1;
+    return;
   }
 
   console.log(
-    `  ${table}: ${success} inserted, ${skipped} skipped (conflicts), ${failed} failed`,
+    `SQLite → PostgreSQL migration (${args.verifyOnly ? "verify-only" : args.dryRun ? "dry-run" : "live"})`,
   );
-}
+  console.log(`Source: ${source}`);
+  console.log(`Target: ${describeTarget(target)}`);
 
-async function main() {
-  const databaseUrl = pgUrl;
-  if (!databaseUrl) throw new Error("DATABASE_URL not set");
-  console.log("Starting SQLite → PostgreSQL migration");
-  console.log(`Source: ${sqlitePath}`);
-  console.log(`Target: ${databaseUrl.replace(/:[^:@]+@/, ":****@")}`);
+  try {
+    const report = await runMigration({
+      sourcePath: source,
+      targetUrl: target,
+      dryRun: args.dryRun,
+      verifyOnly: args.verifyOnly,
+      batchSize: args.batchSize,
+      skipBackup: args.skipBackup,
+      force: args.force,
+      log: (message) => console.log(message),
+    });
 
-  for (const table of tables) {
-    await migrateTable(table);
+    if (report.verifyOnly) {
+      console.log("Verification passed.");
+    } else if (report.dryRun) {
+      console.log("Dry run complete; nothing committed.");
+    } else {
+      console.log("Migration complete.");
+    }
+  } catch (error) {
+    console.error(`Migration failed: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
   }
-
-  console.log("\n--- Migration complete ---");
-  sqlite.close();
 }
 
-main().catch((err) => {
-  console.error("Migration failed:", err);
-  sqlite.close();
-  process.exit(1);
+main().catch((error) => {
+  console.error(`Migration failed: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
 });
