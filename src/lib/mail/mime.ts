@@ -141,6 +141,10 @@ export function buildMimeMessage(input: MimeInput): string {
   const parts: string[] = [
     ...headers,
     `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    // End the top-level header block before the first boundary. Without this
+    // blank line mail clients read the boundary and text-part headers as outer
+    // headers and deliver only the attachment, dropping the body.
+    "",
   ];
 
   const sections = [bodyPart(input.body), ...attachments.map(attachmentPart)];

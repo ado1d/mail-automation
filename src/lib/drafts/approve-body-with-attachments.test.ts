@@ -36,6 +36,21 @@ function decodeRaw(raw: string): { text: string; filenames: string[] } {
   const boundary = mime.match(/boundary="([^"]+)"/)?.[1];
   if (!boundary) throw new Error("message is not multipart");
 
+  // The outer header block must end before the first boundary; otherwise the
+  // boundary and the text part's headers are read as outer headers and the
+  // text part becomes preamble (delivered as attachment-only).
+  const headerEnd = mime.indexOf("\r\n\r\n");
+  if (headerEnd === -1) throw new Error("missing header/body separator");
+  const headerBlock = mime.slice(0, headerEnd);
+  if (
+    headerBlock.includes(`--${boundary}`) ||
+    headerBlock.includes("text/plain")
+  ) {
+    throw new Error(
+      "multipart header block not separated from the first boundary",
+    );
+  }
+
   const text = mime
     .split(`--${boundary}`)
     .filter((part) => part.includes("Content-Type: text/plain"))

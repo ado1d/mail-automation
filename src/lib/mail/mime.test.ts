@@ -124,6 +124,29 @@ describe("buildMimeMessage with attachments", () => {
     );
   });
 
+  it("separates the multipart header block from the first boundary", () => {
+    const message = buildMimeMessage({ ...base, attachments: [resume] });
+    const boundary = message.match(/boundary="([^"]+)"/)![1];
+    const separator = message.indexOf("\r\n\r\n");
+    expect(separator).toBeGreaterThan(-1);
+    const headers = message.slice(0, separator);
+    const body = message.slice(separator + 4);
+
+    expect(headers).toContain(
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    );
+    // Without the blank line ending the header block, mail clients read the
+    // first boundary and the text part's headers as outer headers and deliver
+    // only the attachment (the body disappears).
+    expect(headers).not.toContain("text/plain");
+    expect(headers).not.toContain(`--${boundary}`);
+    expect(body.startsWith(`--${boundary}\r\n`)).toBe(true);
+
+    const textPart = body.split(`--${boundary}`)[1];
+    const payload = textPart.split("\r\n\r\n")[1].trim();
+    expect(Buffer.from(payload, "base64").toString("utf8")).toBe(base.body);
+  });
+
   it("keeps the text part and adds the file as a second part", () => {
     const message = buildMimeMessage({ ...base, attachments: [resume] });
     const boundary = message.match(/boundary="([^"]+)"/)![1];
