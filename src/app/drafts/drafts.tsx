@@ -81,6 +81,7 @@ export function Drafts({ status }: { status: MailStatus }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [emptyBodyConfirm, setEmptyBodyConfirm] = useState<string | null>(null);
 
   const selectedIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -101,6 +102,7 @@ export function Drafts({ status }: { status: MailStatus }) {
           return current;
         return data.messages[0]?.id ?? null;
       });
+      setEmptyBodyConfirm(null);
     } catch (caught) {
       setError(
         caught instanceof Error
@@ -180,6 +182,11 @@ export function Drafts({ status }: { status: MailStatus }) {
     resetAutosave({ subject: selected.subject, body: selected.body });
   }, [selected, resetAutosave]);
 
+  // A pending empty-body confirmation is valid only for the exact reviewed
+  // text; it is cleared explicitly on load/edit/selection (no effect, to
+  // avoid cascading renders).
+  // (kept out of an effect on purpose)
+
   async function flushOrError(action: string): Promise<boolean> {
     const ok = await flushAutosave();
     if (!ok) {
@@ -190,7 +197,7 @@ export function Drafts({ status }: { status: MailStatus }) {
     return ok;
   }
 
-  async function approve() {
+  async function approve(acknowledgeEmptyBody = false) {
     if (!selected) return;
     if (!(await flushOrError("sent"))) return;
     setBusy("approve");
@@ -199,12 +206,24 @@ export function Drafts({ status }: { status: MailStatus }) {
     try {
       const result = await call<{
         decision: string;
+        requiresConfirmation?: boolean;
         reasons: Array<{ code: string; message: string }>;
-      }>(`/api/messages/${selected.id}/approve`, { method: "POST" });
+      }>(`/api/messages/${selected.id}/approve`, {
+        method: "POST",
+        ...(acknowledgeEmptyBody
+          ? { body: JSON.stringify({ acknowledgeEmptyBody: true }) }
+          : {}),
+      });
 
       if (result.decision === "send") {
         setNotice("Sent.");
+        setEmptyBodyConfirm(null);
         await load();
+      } else if (result.requiresConfirmation) {
+        setEmptyBodyConfirm(selected.id);
+        setNotice(
+          "This draft has no message body. Add one, or send it without a body.",
+        );
       } else {
         setError(
           result.reasons.length > 0
@@ -552,6 +571,7 @@ export function Drafts({ status }: { status: MailStatus }) {
                     };
                     setContent(next);
                     scheduleAutosave(next);
+                    setEmptyBodyConfirm(null);
                   }}
                   className="mt-1 w-full rounded-lg border border-neutral-300 bg-transparent px-3 py-2 text-sm dark:border-neutral-700"
                 />
@@ -575,6 +595,7 @@ export function Drafts({ status }: { status: MailStatus }) {
                     };
                     setContent(next);
                     scheduleAutosave(next);
+                    setEmptyBodyConfirm(null);
                   }}
                   rows={16}
                   className="mt-1 w-full resize-y rounded-lg border border-neutral-300 bg-transparent px-3 py-2 font-mono text-sm leading-relaxed dark:border-neutral-700"
@@ -593,12 +614,22 @@ export function Drafts({ status }: { status: MailStatus }) {
                 </span>
                 <button
                   type="button"
-                  onClick={approve}
+                  onClick={() => approve()}
                   disabled={busyNow}
                   className="rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-white dark:text-neutral-900"
                 >
                   {busy === "approve" ? "Approving…" : "Approve and send"}
                 </button>
+                {emptyBodyConfirm === selected.id && (
+                  <button
+                    type="button"
+                    onClick={() => approve(true)}
+                    disabled={busyNow}
+                    className="rounded-lg border border-amber-300 px-3 py-2 text-sm font-medium text-amber-900 disabled:opacity-50 dark:border-amber-700 dark:text-amber-200"
+                  >
+                    {busy === "approve" ? "Sending…" : "Send anyway"}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={push}

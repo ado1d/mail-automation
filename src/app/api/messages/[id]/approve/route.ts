@@ -26,12 +26,18 @@ export async function POST(
     if (!limit.allowed) return rateLimitResponse(limit);
 
     const { id } = await context.params;
-    const result = await (await getDraftsService()).approve(id);
+    const payload = (await request.json().catch(() => ({}))) as {
+      acknowledgeEmptyBody?: boolean;
+    };
+    const result = await (await getDraftsService()).approve(id, {
+      acknowledgeEmptyBody: payload.acknowledgeEmptyBody === true,
+    });
 
     return Response.json({
       messageId: result.messageId,
       decision: result.decision,
       reasons: result.reasons,
+      requiresConfirmation: result.requiresConfirmation ?? false,
       gmailMessageId: result.gmailMessageId ?? null,
     });
   } catch (error) {

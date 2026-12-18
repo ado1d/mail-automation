@@ -104,8 +104,9 @@ export function buildMimeMessage(input: MimeInput): string {
   const recipients = input.to.filter((address) => address.trim() !== "");
   if (recipients.length === 0) throw new Error("at least one recipient is required");
 
-  if (!input.body.trim()) throw new Error("body must not be empty");
-
+  // An empty body is allowed so an explicit override can send an
+  // attachment-only message; MIME permits an empty text part. Policy and the
+  // approval guard still prevent unintended empty-body sends.
   const headers: string[] = [
     `From: ${sanitizeHeaderValue(input.from)}`,
     `To: ${addressList(recipients)}`,

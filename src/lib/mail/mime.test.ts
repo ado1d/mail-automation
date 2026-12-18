@@ -97,9 +97,12 @@ describe("buildMimeMessage", () => {
     );
   });
 
-  it("rejects an empty subject or body", () => {
+  it("rejects an empty subject but allows an empty body for overrides", () => {
     expect(() => buildMimeMessage({ ...base, subject: "  " })).toThrow(/subject/i);
-    expect(() => buildMimeMessage({ ...base, body: "" })).toThrow(/body/i);
+    // An empty body is allowed so an explicit override can send an
+    // attachment-only message; the approval guard/policy still requires the
+    // operator to confirm it.
+    expect(() => buildMimeMessage({ ...base, body: "" })).not.toThrow();
   });
 
   it("rejects an empty recipient list", () => {

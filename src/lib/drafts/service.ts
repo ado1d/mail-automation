@@ -44,6 +44,8 @@ export interface ApproveOutcome {
   reasons: PolicyReason[];
   messageId: string;
   gmailMessageId?: string;
+  /** True when the operator must explicitly confirm before this can send. */
+  requiresConfirmation?: boolean;
 }
 
 export interface DraftsServiceDeps {
@@ -77,6 +79,41 @@ export function createDraftsService(deps: DraftsServiceDeps) {
       throw new HttpError(409, `message ${id} is not awaiting review`);
     }
     return message;
+  }
+
+  /**
+   * An empty body needs an explicit human confirmation before it can be sent,
+   * but it is not an automatic refusal: the operator can confirm and send an
+   * attachment-only message if that is genuinely what they want. Returns a
+   * "confirmation required" outcome (and audits it) when the operator has not
+   * acknowledged yet.
+   */
+  async function requireEmptyBodyConfirmation(
+    message: MessageRecord,
+  ): Promise<ApproveOutcome> {
+    await deps.audit.record({
+      actor: "user",
+      action: "draft.approval_rejected",
+      subjectId: message.id,
+      detail: { reason: "empty_body_confirmation_required" },
+    });
+    logger.warn("approval needs confirmation: draft has no body", {
+      messageId: message.id,
+    });
+
+    return {
+      decision: "block",
+      requiresConfirmation: true,
+      reasons: [
+        {
+          code: "empty_body_confirmation_required",
+          message:
+            "This draft has no message body. Add a body, or confirm you want to send it without one.",
+          severity: "block",
+        },
+      ],
+      messageId: message.id,
+    };
   }
 
   function toEmail(message: MessageRecord): OutboundEmail {
@@ -209,8 +246,18 @@ export function createDraftsService(deps: DraftsServiceDeps) {
      * exist to make a human look twice at a bulk or document-driven send. Every
      * other rule — the allowlist, the caps, the content scan — still applies.
      */
-    async approve(id: string): Promise<ApproveOutcome> {
+    async approve(
+      id: string,
+      options: { acknowledgeEmptyBody?: boolean } = {},
+    ): Promise<ApproveOutcome> {
       const message = await loadDraft(id);
+      const acknowledge = options.acknowledgeEmptyBody === true;
+      const emptyBody = message.body.trim() === "";
+
+      if (emptyBody && !acknowledge) {
+        return requireEmptyBodyConfirmation(message);
+      }
+
       const at = now();
       const since = new Date(at.getFullYear(), at.getMonth(), at.getDate());
       const email = toEmail(message);
@@ -266,7 +313,17 @@ export function createDraftsService(deps: DraftsServiceDeps) {
         },
       );
 
-      if (verdict.decision !== "send") {
+      // An acknowledged empty body waives only the policy's soft hold for a
+      // missing body; any other hold/block still applies.
+      const reasons =
+        acknowledge && emptyBody
+          ? verdict.reasons.filter(
+              (reason) =>
+                !(reason.code === "empty_body" && reason.severity === "draft"),
+            )
+          : verdict.reasons;
+
+      if (verdict.decision !== "send" && reasons.length > 0) {
         await deps.audit.record({
           actor: "user",
           action: "draft.approval_blocked",
@@ -284,6 +341,18 @@ export function createDraftsService(deps: DraftsServiceDeps) {
           reasons: verdict.reasons,
           messageId: message.id,
         };
+      }
+
+      if (emptyBody && acknowledge) {
+        await deps.audit.record({
+          actor: "user",
+          action: "draft.approval_empty_body_override",
+          subjectId: message.id,
+          detail: { reason: "empty_body" },
+        });
+        logger.warn("approval override: sending without a body", {
+          messageId: message.id,
+        });
       }
 
       // Claim the row before sending so a concurrent discard can't slip in

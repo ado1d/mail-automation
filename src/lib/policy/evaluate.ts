@@ -22,6 +22,7 @@ export type PolicyReasonCode =
   | "thread_reply_cap_reached"
   | "empty_subject"
   | "empty_body"
+  | "empty_body_confirmation_required"
   | "unresolved_placeholder"
   | "credential_leak"
   | "prompt_injection"
