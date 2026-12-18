@@ -126,6 +126,8 @@ export const messages = pgTable(
     bcc: text("bcc").notNull().default("[]"),
     subject: text("subject").notNull(),
     body: text("body").notNull(),
+    attachments: text("attachments"),
+    attachmentSummaries: text("attachment_summaries"),
     status: text("status").notNull().default("queued"),
     source: text("source").notNull(),
     prompt: text("prompt"),

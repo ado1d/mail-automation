@@ -26,7 +26,8 @@ export type PolicyReasonCode =
   | "credential_leak"
   | "prompt_injection"
   | "send_in_progress"
-  | "stuck_send_recovered";
+  | "stuck_send_recovered"
+  | "not_reviewable";
 
 export interface PolicyReason {
   code: PolicyReasonCode;

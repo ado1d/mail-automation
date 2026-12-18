@@ -49,6 +49,77 @@ describe("messages repo — create", () => {
     expect(record?.sentAt).toBeNull();
   });
 
+  it("stores attachments with the message", async () => {
+    const attachments = [
+      {
+        filename: "resume.pdf",
+        mimeType: "application/pdf",
+        size: 8,
+        contentBase64: Buffer.from("%PDF-1.4").toString("base64"),
+      },
+    ];
+
+    const id = await repo.upsert(input({ attachments }));
+    expect((await repo.findById(id))?.attachments).toEqual(attachments);
+  });
+
+  it("keeps attachments when the content is edited", async () => {
+    const attachments = [
+      {
+        filename: "resume.pdf",
+        mimeType: "application/pdf",
+        size: 8,
+        contentBase64: Buffer.from("%PDF-1.4").toString("base64"),
+      },
+    ];
+
+    const id = await repo.upsert(input({ status: "draft", attachments }));
+    await repo.updateContent(id, { subject: "New subject", body: "New body" });
+
+    const record = await repo.findById(id);
+    expect(record?.attachments).toEqual(attachments);
+    expect(record?.body).toBe("New body");
+  });
+
+  it("refuses to edit a message that is not awaiting review", async () => {
+    const id = await repo.upsert(input());
+
+    expect(
+      await repo.updateContent(id, { subject: "Nope", body: "Nope" }),
+    ).toBe(false);
+    expect((await repo.findById(id))?.body).toBe("Attached.");
+  });
+
+  it("keeps attachments when a same-key update omits them", async () => {
+    const attachments = [
+      {
+        filename: "resume.pdf",
+        mimeType: "application/pdf",
+        size: 8,
+        contentBase64: Buffer.from("%PDF-1.4").toString("base64"),
+      },
+    ];
+    const base = {
+      id: "same-key",
+      accountId: ACCOUNT_ID,
+      to: ["client@acme.com"],
+      subject: "Invoice",
+      status: "draft" as const,
+      source: "composer" as const,
+      idempotencyKey: "same-key",
+    };
+
+    const id = await repo.upsert({ ...base, body: "Original", attachments });
+    await repo.upsert({ ...base, body: "Updated" }); // attachments omitted
+
+    const record = await repo.findById(id);
+    expect(record?.attachments).toEqual(attachments);
+    expect(record?.attachmentSummaries).toEqual([
+      { filename: "resume.pdf", mimeType: "application/pdf", size: 8 },
+    ]);
+    expect(record?.body).toBe("Updated");
+  });
+
   it("reuses the row when the idempotency key matches", async () => {
     const first = await repo.upsert(input());
     const second = await repo.upsert(
@@ -74,7 +145,7 @@ describe("messages repo — create", () => {
 
 describe("messages repo — lifecycle", () => {
   it("marks a message sent with the Gmail ids", async () => {
-    const id = await repo.upsert(input());
+    const id = await repo.upsert(input({ status: "sending" }));
     await repo.markSent(id, {
       gmailMessageId: "g-1",
       gmailThreadId: "t-1",
@@ -109,9 +180,13 @@ describe("messages repo — lifecycle", () => {
   });
 
   it("finds a row only while it is sending", async () => {
-    const id = await repo.upsert(input({ status: "sending", idempotencyKey: "k1" }));
+    const id = await repo.upsert(
+      input({ status: "sending", idempotencyKey: "k1" }),
+    );
 
-    expect(await repo.findSendingByIdempotencyKey(ACCOUNT_ID, "k1")).toMatchObject({
+    expect(
+      await repo.findSendingByIdempotencyKey(ACCOUNT_ID, "k1"),
+    ).toMatchObject({
       id,
       status: "sending",
     });
@@ -126,7 +201,7 @@ describe("messages repo — counters", () => {
   const startOfDay = new Date("2026-03-01T00:00:00Z");
 
   async function sent(at: Date, overrides: Partial<MessageInput> = {}) {
-    const id = await repo.upsert(input(overrides));
+    const id = await repo.upsert(input({ status: "sending", ...overrides }));
     await repo.markSent(id, { sentAt: at });
     return id;
   }
@@ -153,7 +228,11 @@ describe("messages repo — counters", () => {
       scopes: "gmail.send",
     });
     await sent(nineAm, { idempotencyKey: "a" });
-    await sent(nineAm, { idempotencyKey: "b", accountId: "acc-2", to: ["x@acme.com"] });
+    await sent(nineAm, {
+      idempotencyKey: "b",
+      accountId: "acc-2",
+      to: ["x@acme.com"],
+    });
 
     expect(await repo.countSentSince(ACCOUNT_ID, startOfDay)).toBe(1);
   });
@@ -166,13 +245,25 @@ describe("messages repo — counters", () => {
     await sent(nineAm, { idempotencyKey: "b", to: ["third@acme.com"] });
 
     expect(
-      await repo.countSentToRecipientSince(ACCOUNT_ID, "client@acme.com", startOfDay),
+      await repo.countSentToRecipientSince(
+        ACCOUNT_ID,
+        "client@acme.com",
+        startOfDay,
+      ),
     ).toBe(1);
     expect(
-      await repo.countSentToRecipientSince(ACCOUNT_ID, "third@acme.com", startOfDay),
+      await repo.countSentToRecipientSince(
+        ACCOUNT_ID,
+        "third@acme.com",
+        startOfDay,
+      ),
     ).toBe(1);
     expect(
-      await repo.countSentToRecipientSince(ACCOUNT_ID, "nobody@acme.com", startOfDay),
+      await repo.countSentToRecipientSince(
+        ACCOUNT_ID,
+        "nobody@acme.com",
+        startOfDay,
+      ),
     ).toBe(0);
   });
 
@@ -188,13 +279,21 @@ describe("messages repo — counters", () => {
   });
 
   it("counts replies sent in one thread", async () => {
-    const first = await repo.upsert(input({ idempotencyKey: "a" }));
+    const first = await repo.upsert(
+      input({ idempotencyKey: "a", status: "sending" }),
+    );
     await repo.markSent(first, { sentAt: nineAm, gmailThreadId: "t-1" });
-    const second = await repo.upsert(input({ idempotencyKey: "b" }));
+    const second = await repo.upsert(
+      input({ idempotencyKey: "b", status: "sending" }),
+    );
     await repo.markSent(second, { sentAt: nineAm, gmailThreadId: "t-2" });
 
-    expect(await repo.countSentInThreadSince(ACCOUNT_ID, "t-1", startOfDay)).toBe(1);
-    expect(await repo.countSentInThreadSince(ACCOUNT_ID, "", startOfDay)).toBe(0);
+    expect(
+      await repo.countSentInThreadSince(ACCOUNT_ID, "t-1", startOfDay),
+    ).toBe(1);
+    expect(await repo.countSentInThreadSince(ACCOUNT_ID, "", startOfDay)).toBe(
+      0,
+    );
     expect(
       await repo.countSentInThreadSince(ACCOUNT_ID, "t-9", startOfDay),
     ).toBe(0);
@@ -218,13 +317,16 @@ describe("messages repo — counters", () => {
 
 describe("messages repo — listing", () => {
   it("returns newest first", async () => {
-    await repo.upsert(input({ id: "m-1", idempotencyKey: "a", subject: "First" }));
-    await repo.upsert(input({ id: "m-2", idempotencyKey: "b", subject: "Second" }));
+    await repo.upsert(
+      input({ id: "m-1", idempotencyKey: "a", subject: "First" }),
+    );
+    await repo.upsert(
+      input({ id: "m-2", idempotencyKey: "b", subject: "Second" }),
+    );
 
-    expect((await repo.listRecent(10)).map((message) => message.subject)).toEqual([
-      "Second",
-      "First",
-    ]);
+    expect(
+      (await repo.listRecent(10)).map((message) => message.subject),
+    ).toEqual(["Second", "First"]);
   });
 
   it("honours the limit", async () => {

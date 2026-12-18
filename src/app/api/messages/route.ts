@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import { getContainer } from "@/lib/container";
 import { handleRouteError } from "@/lib/api/respond";
+import { type AttachmentSummary } from "@/lib/mail/attachments";
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -54,14 +55,14 @@ export async function GET(request: Request): Promise<Response> {
         );
       }
 
-      const records = await messages.listByStatus(
+      const records = await messages.listByStatusSummaries(
         statusParam as MessageStatus,
         limitSize,
       );
       return Response.json({ messages: records.map(toSummary) });
     }
 
-    const records = await messages.listRecent(limitSize);
+    const records = await messages.listRecentSummaries(limitSize);
     return Response.json({ messages: records.map(toSummary) });
   } catch (error) {
     return handleRouteError(error, "listing messages failed");
@@ -81,6 +82,7 @@ function toSummary(message: {
   gmailDraftId: string | null;
   aiModel: string | null;
   costMicros: number;
+  attachments: AttachmentSummary[];
   createdAt: Date;
 }) {
   return {
@@ -95,6 +97,7 @@ function toSummary(message: {
     gmailDraftId: message.gmailDraftId,
     aiModel: message.aiModel,
     costMicros: message.costMicros,
+    attachments: message.attachments,
     createdAt: message.createdAt,
   };
 }

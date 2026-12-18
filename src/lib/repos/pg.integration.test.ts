@@ -101,7 +101,7 @@ describe.runIf(Boolean(PG_URL))("repositories on PostgreSQL", () => {
       cc: ["cc@acme.com"],
       subject: "Invoice 42",
       body: "Attached.",
-      status: "queued",
+      status: "sending",
       source: "composer",
       idempotencyKey: `${prefix}-key`,
     });
@@ -109,7 +109,7 @@ describe.runIf(Boolean(PG_URL))("repositories on PostgreSQL", () => {
     const record = await repo.findById(id);
     expect(record?.to).toEqual(["one@acme.com", "two@acme.com"]);
     expect(record?.cc).toEqual(["cc@acme.com"]);
-    expect(record?.status).toBe("queued");
+    expect(record?.status).toBe("sending");
 
     await repo.markSent(id, {
       gmailMessageId: "g-1",

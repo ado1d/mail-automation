@@ -29,6 +29,27 @@
       "when": 1797343851764,
       "tag": "0003_jazzy_natasha_romanoff",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797578220265,
+      "tag": "0004_nappy_supernaut",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797579227526,
+      "tag": "0005_parallel_lifeguard",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797579300000,
+      "tag": "0006_backfill_attachment_summaries",
+      "breakpoints": true
     }
   ]
 }

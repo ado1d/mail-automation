@@ -8,6 +8,7 @@ import {
   type PolicyReason,
 } from "../policy/evaluate";
 import { normalizeRecipients } from "../policy/recipients";
+import { summarizeAttachments, toStoredAttachments } from "../mail/attachments";
 import type { AllowlistRepo } from "../repos/allowlist-rules";
 import type { AuditRepo } from "../repos/audit";
 import type { ContactsRepo } from "../repos/contacts";
@@ -132,6 +133,9 @@ export function createSendService(deps: SendServiceDeps) {
       );
 
       const reasonCodes = verdict.reasons.map((reason) => reason.code);
+      const storedAttachments = email.attachments
+        ? toStoredAttachments(email.attachments)
+        : [];
       const base = {
         accountId: deps.accountId,
         to: email.to,
@@ -139,6 +143,8 @@ export function createSendService(deps: SendServiceDeps) {
         bcc: email.bcc,
         subject: email.subject,
         body: email.body,
+        attachments: storedAttachments,
+        attachmentSummaries: summarizeAttachments(storedAttachments),
         source: meta.source,
         prompt: meta.prompt,
         aiModel: meta.aiModel,

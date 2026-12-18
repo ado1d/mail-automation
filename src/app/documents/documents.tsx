@@ -39,7 +39,6 @@ interface BatchResult {
   held: number;
   blocked: number;
   failed: number;
-  skipped: number;
   results: BatchRecipientResult[];
 }
 
@@ -310,7 +309,6 @@ export function Documents({ connected }: { connected: boolean }) {
           <p className="mt-1 text-sm text-neutral-500">
             Sent {result.sent}. Held {result.held}. Blocked {result.blocked}.
             Failed {result.failed}.
-            {result.skipped > 0 && ` ${result.skipped} left for the next run.`}
           </p>
         </div>
 
@@ -494,8 +492,16 @@ export function Documents({ connected }: { connected: boolean }) {
                       {recipient.email}
                     </td>
                     <td className="px-4 py-2">{recipient.name || "—"}</td>
-                    <td className="max-w-md px-4 py-2 text-xs whitespace-pre-wrap text-neutral-500">
-                      {preview(body, recipient)}
+                    <td className="max-w-md px-4 py-2 text-xs">
+                      <div className="whitespace-pre-wrap text-neutral-500">
+                        {preview(body, recipient)}
+                      </div>
+                      {attachments.length > 0 && (
+                        <div className="mt-1 text-neutral-400">
+                          Attachments:{" "}
+                          {attachments.map((attachment) => attachment.filename).join(", ")}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 );

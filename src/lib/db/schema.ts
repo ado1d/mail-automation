@@ -111,6 +111,8 @@ export const messages = sqliteTable(
     bcc: text("bcc").notNull().default("[]"),
     subject: text("subject").notNull(),
     body: text("body").notNull(),
+    attachments: text("attachments"),
+    attachmentSummaries: text("attachment_summaries"),
     status: text("status", {
       enum: [
         "queued",

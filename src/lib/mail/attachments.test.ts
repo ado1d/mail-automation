@@ -3,6 +3,9 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_FILES,
   decodeAttachments,
+  fromStoredAttachments,
+  summarizeAttachments,
+  toStoredAttachments,
 } from "./attachments";
 import { EmailValidationError } from "../compose/email-builder";
 
@@ -11,6 +14,33 @@ const file = {
   mimeType: "application/pdf",
   contentBase64: Buffer.from("%PDF-1.4").toString("base64"),
 };
+
+describe("stored attachments", () => {
+  it("round-trips bytes through the stored shape", () => {
+    const attachments = [
+      {
+        filename: "resume.pdf",
+        mimeType: "application/pdf",
+        content: Buffer.from("%PDF-1.4"),
+      },
+    ];
+
+    const stored = toStoredAttachments(attachments);
+    expect(stored[0]).toMatchObject({ filename: "resume.pdf", size: 8 });
+
+    expect(fromStoredAttachments(stored)).toEqual(attachments);
+  });
+
+  it("summarizes attachments without the bytes", () => {
+    const stored = toStoredAttachments([
+      { filename: "a.pdf", mimeType: "application/pdf", content: Buffer.from("hello") },
+    ]);
+
+    expect(summarizeAttachments(stored)).toEqual([
+      { filename: "a.pdf", mimeType: "application/pdf", size: 5 },
+    ]);
+  });
+});
 
 describe("decodeAttachments", () => {
   it("returns nothing when there is nothing to attach", () => {

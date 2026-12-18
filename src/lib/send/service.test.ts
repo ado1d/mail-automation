@@ -96,6 +96,31 @@ describe("send service — the send path", () => {
     expect(record?.gmailThreadId).toBe("t-1");
   });
 
+  it("persists attachments on a held draft", async () => {
+    const result = await service().send(
+      email({
+        to: ["stranger@evil.com"],
+        attachments: [
+          {
+            filename: "resume.pdf",
+            mimeType: "application/pdf",
+            content: Buffer.from("%PDF-1.4"),
+          },
+        ],
+      }),
+      { source: "document", confirmed: false },
+    );
+
+    expect(result.decision).toBe("draft");
+    const record = await messages.findById(result.messageId);
+    expect(record?.attachments).toHaveLength(1);
+    expect(record?.attachments[0]).toMatchObject({
+      filename: "resume.pdf",
+      mimeType: "application/pdf",
+      size: 8,
+    });
+  });
+
   it("audits the send without logging the body", async () => {
     await service().send(email(), { source: "composer" });
 

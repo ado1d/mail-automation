@@ -19,6 +19,11 @@ import {
 } from "../policy/evaluate";
 import { normalizeRecipients } from "../policy/recipients";
 import { createLogger } from "../logging/logger";
+import { HttpError } from "../errors";
+import {
+  fromStoredAttachments,
+  type AttachmentSummary,
+} from "../mail/attachments";
 
 const logger = createLogger("drafts.service");
 
@@ -27,6 +32,7 @@ export interface DraftSummary {
   subject: string;
   body: string;
   to: string[];
+  attachments: AttachmentSummary[];
   reason: string | null;
   source: MessageRecord["source"];
   createdAt: Date;
@@ -66,9 +72,9 @@ export function createDraftsService(deps: DraftsServiceDeps) {
 
   async function loadDraft(id: string): Promise<MessageRecord> {
     const message = await deps.messages.findById(id);
-    if (!message) throw new Error(`draft not found: ${id}`);
+    if (!message) throw new HttpError(404, `draft not found: ${id}`);
     if (message.status !== "draft" && message.status !== "blocked") {
-      throw new Error(`message ${id} is not awaiting review`);
+      throw new HttpError(409, `message ${id} is not awaiting review`);
     }
     return message;
   }
@@ -81,33 +87,71 @@ export function createDraftsService(deps: DraftsServiceDeps) {
       subject: message.subject,
       body: message.body,
       threadId: message.gmailThreadId ?? undefined,
+      attachments:
+        message.attachments.length > 0
+          ? fromStoredAttachments(message.attachments)
+          : undefined,
     };
+  }
+
+  /**
+   * Discards one queued message. Returns "skipped" when it is no longer
+   * waiting for review (approved/sent concurrently), so the caller never
+   * overwrites a newer state.
+   */
+  async function discardById(id: string): Promise<"discarded" | "skipped"> {
+    if (!(await deps.messages.markDiscarded(id))) {
+      // Not reviewable. If it was already discarded, clean up a stale draft
+      // row so a retry can't leave it behind; leave sending/sent rows alone.
+      const current = await deps.messages.findById(id);
+      if (current?.status === "discarded") {
+        const stale = await deps.drafts.findByMessageId(id);
+        if (stale) await deps.drafts.delete(stale.id);
+      }
+      return "skipped";
+    }
+
+    const draft = await deps.drafts.findByMessageId(id);
+    if (draft) await deps.drafts.delete(draft.id);
+
+    await deps.audit.record({
+      actor: "user",
+      action: "draft.discarded",
+      subjectId: id,
+      detail: {},
+    });
+    return "discarded";
   }
 
   return {
     /** Every message waiting for a decision, newest first. */
     async list(): Promise<DraftSummary[]> {
       const drafts = await deps.drafts.list(100);
-      const messages = await Promise.all(
-        drafts.map((draft) => deps.messages.findById(draft.messageId)),
+      if (drafts.length === 0) return [];
+
+      // Summaries only: listing must not pull attachment blobs for the queue.
+      const messages = await deps.messages.listSummariesByIds(
+        drafts.map((draft) => draft.messageId),
       );
+      const byId = new Map(messages.map((message) => [message.id, message]));
 
       const summaries: DraftSummary[] = [];
-      drafts.forEach((draft, index) => {
-        const message = messages[index];
-        if (!message) return;
+      for (const draft of drafts) {
+        const message = byId.get(draft.messageId);
+        if (!message) continue;
 
         summaries.push({
           id: message.id,
           subject: message.subject,
           body: message.body,
           to: message.to,
+          attachments: message.attachments,
           reason: draft.reasonBlocked ?? message.blockReason,
           source: message.source,
           createdAt: message.createdAt,
           gmailDraftId: message.gmailDraftId,
         });
-      });
+      }
 
       return summaries;
     },
@@ -119,22 +163,31 @@ export function createDraftsService(deps: DraftsServiceDeps) {
      * policy engine gets to see the edited text before anything leaves.
      */
     async edit(id: string, change: { subject?: string; body?: string }) {
-      const message = await loadDraft(id);
+      const message = await deps.messages.getEditContent(id);
+      if (!message) throw new HttpError(404, `draft not found: ${id}`);
+      if (message.status !== "draft" && message.status !== "blocked") {
+        throw new HttpError(409, `message ${id} is not awaiting review`);
+      }
 
       const subject = change.subject?.trim();
       const body = change.body?.trim();
 
       if (subject !== undefined && !subject) {
-        throw new Error("a subject is required");
+        throw new HttpError(422, "a subject is required");
       }
       if (body !== undefined && !body) {
-        throw new Error("a body is required");
+        throw new HttpError(422, "a body is required");
       }
 
-      await deps.messages.updateContent(message.id, {
+      // Conditional: a concurrent approve/discard must not let this write
+      // rewrite a message that already left the review queue.
+      const updated = await deps.messages.updateContent(message.id, {
         subject: subject ?? message.subject,
         body: body ?? message.body,
       });
+      if (!updated) {
+        throw new HttpError(409, `message ${id} is not awaiting review`);
+      }
 
       await deps.audit.record({
         actor: "user",
@@ -233,9 +286,50 @@ export function createDraftsService(deps: DraftsServiceDeps) {
         };
       }
 
-      try {
-        const sent = await deps.provider.send(email);
+      // Claim the row before sending so a concurrent discard can't slip in
+      // between the check and the send. If the claim fails, someone else
+      // discarded/approved it; don't send it.
+      if (!(await deps.messages.claimForSending(message.id))) {
+        return {
+          decision: "block",
+          reasons: [
+            {
+              code: "not_reviewable",
+              message: "That message is no longer waiting for review.",
+              severity: "block",
+            },
+          ],
+          messageId: message.id,
+        };
+      }
 
+      let sent: Awaited<ReturnType<DraftsServiceDeps["provider"]["send"]>>;
+      try {
+        sent = await deps.provider.send(email);
+      } catch (error) {
+        // The message was never sent, so it stays in the review queue for a
+        // later attempt. A dead refresh token is a distinct, fixable reason
+        // (reconnect Gmail); any other provider failure is a retryable one.
+        const code =
+          error instanceof MailAuthError
+            ? "gmail_reconnect_required"
+            : error instanceof MailConfigError
+              ? "gmail_api_disabled"
+              : "send_failed";
+        await deps.messages.markHeld(message.id, "draft", code);
+        await deps.audit.record({
+          actor: "user",
+          action: "draft.approval_failed",
+          subjectId: message.id,
+          detail: { reason: code },
+        });
+        throw error;
+      }
+
+      // The message was sent. Finalization failures (markSent, draft-row
+      // delete, audit) must not re-queue it: that would risk a duplicate send.
+      // Leave the row in flight for the stale-send recovery and log it.
+      try {
         await deps.messages.markSent(message.id, {
           gmailMessageId: sent.id,
           gmailThreadId: sent.threadId,
@@ -259,48 +353,78 @@ export function createDraftsService(deps: DraftsServiceDeps) {
           gmailMessageId: sent.id,
           recipients: verdict.recipients,
         });
-
-        return {
-          decision: "send",
-          reasons: [],
+      } catch (error) {
+        logger.error("approved send could not be finalized locally", {
           messageId: message.id,
           gmailMessageId: sent.id,
-        };
-      } catch (error) {
-        // The message was never sent, so it stays in the review queue for a
-        // later attempt. A dead refresh token is a distinct, fixable reason
-        // (reconnect Gmail); any other provider failure is a retryable one.
-        const code = error instanceof MailAuthError
-          ? "gmail_reconnect_required"
-          : error instanceof MailConfigError
-            ? "gmail_api_disabled"
-            : "send_failed";
-        await deps.messages.markHeld(message.id, "draft", code);
-        await deps.audit.record({
-          actor: "user",
-          action: "draft.approval_failed",
-          subjectId: message.id,
-          detail: { reason: code },
+          error: error instanceof Error ? error.message : String(error),
         });
-        throw error;
       }
+
+      return {
+        decision: "send",
+        reasons: [],
+        messageId: message.id,
+        gmailMessageId: sent.id,
+      };
     },
 
     /** Drops the draft. The message row is kept with a `discarded` status. */
     async discard(id: string): Promise<void> {
-      const message = await loadDraft(id);
+      // Content-only read: discarding never needs attachment blobs.
+      const message = await deps.messages.getEditContent(id);
+      if (!message) throw new HttpError(404, `draft not found: ${id}`);
+      if (message.status !== "draft" && message.status !== "blocked") {
+        throw new HttpError(409, `message ${id} is not awaiting review`);
+      }
+      if ((await discardById(message.id)) === "skipped") {
+        throw new HttpError(409, `message ${id} is not awaiting review`);
+      }
+    },
 
-      await deps.messages.markHeld(message.id, "discarded", "discarded by the user");
+    /**
+     * Drops every queued draft.
+     *
+     * Each draft is discarded independently: one failure (for example a row
+     * that vanished) is reported and the rest still go through, so a single
+     * bad row cannot block clearing the queue.
+     */
+    async discardAll(): Promise<{
+      discarded: number;
+      skipped: number;
+      failed: Array<{ id: string; reason: string }>;
+    }> {
+      const failed: Array<{ id: string; reason: string }> = [];
+      let discarded = 0;
+      let skipped = 0;
 
-      const draft = await deps.drafts.findByMessageId(message.id);
-      if (draft) await deps.drafts.delete(draft.id);
+      // Keyset pagination: rows are discarded as we go, so an offset would
+      // skip everything that shifts up behind it. The cursor is the last row
+      // we saw, which stays valid as the queue shrinks under us.
+      let cursor: { createdAt: Date; id: string } | undefined;
 
-      await deps.audit.record({
-        actor: "user",
-        action: "draft.discarded",
-        subjectId: message.id,
-        detail: {},
-      });
+      for (;;) {
+        const page = await deps.messages.listDraftPage(500, cursor);
+        if (page.length === 0) break;
+
+        for (const row of page) {
+          try {
+            if ((await discardById(row.id)) === "discarded") discarded += 1;
+            else skipped += 1;
+          } catch (error) {
+            failed.push({
+              id: row.id,
+              reason: error instanceof Error ? error.message : "unknown error",
+            });
+          }
+        }
+
+        if (page.length < 500) break;
+        const last = page[page.length - 1];
+        cursor = { createdAt: last.createdAt, id: last.id };
+      }
+
+      return { discarded, skipped, failed };
     },
 
     /**
@@ -315,7 +439,18 @@ export function createDraftsService(deps: DraftsServiceDeps) {
       const email = toEmail(message);
 
       const result = await deps.provider.createDraft(email);
-      await deps.messages.markDraftPushed(message.id, result.draftId);
+      const pushed = await deps.messages.markDraftPushed(
+        message.id,
+        result.draftId,
+      );
+      if (!pushed) {
+        // The row left the queue while the push was in flight; the Gmail draft
+        // still exists, so warn rather than fail an action that partly worked.
+        logger.warn("draft pushed but the message is no longer reviewable", {
+          messageId: message.id,
+          gmailDraftId: result.draftId,
+        });
+      }
 
       await deps.audit.record({
         actor: "user",

@@ -12,6 +12,52 @@ export interface AttachmentInput {
   contentBase64: string;
 }
 
+/** What a message row stores: JSON has no Buffer, so bytes stay base64. */
+export interface StoredAttachment {
+  filename: string;
+  mimeType: string;
+  size: number;
+  contentBase64: string;
+}
+
+/** Metadata only, for list screens that must not drag base64 along. */
+export interface AttachmentSummary {
+  filename: string;
+  mimeType: string;
+  size: number;
+}
+
+export function toStoredAttachments(
+  attachments: readonly MailAttachment[],
+): StoredAttachment[] {
+  return attachments.map((attachment) => ({
+    filename: attachment.filename,
+    mimeType: attachment.mimeType,
+    size: attachment.content.byteLength,
+    contentBase64: attachment.content.toString("base64"),
+  }));
+}
+
+export function fromStoredAttachments(
+  attachments: readonly StoredAttachment[],
+): MailAttachment[] {
+  return attachments.map((attachment) => ({
+    filename: attachment.filename,
+    mimeType: attachment.mimeType,
+    content: Buffer.from(attachment.contentBase64, "base64"),
+  }));
+}
+
+export function summarizeAttachments(
+  attachments: readonly StoredAttachment[],
+): AttachmentSummary[] {
+  return attachments.map(({ filename, mimeType, size }) => ({
+    filename,
+    mimeType,
+    size,
+  }));
+}
+
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /**

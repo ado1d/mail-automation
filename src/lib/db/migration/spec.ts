@@ -98,7 +98,7 @@ const definitions: TableDefinition[] = [
     table: pgSchema.messages,
     timestamps: ["created_at", "updated_at", "sent_at"],
     booleans: [],
-    jsonText: ["cc", "bcc"],
+    jsonText: ["cc", "bcc", "attachments", "attachment_summaries"],
     uniqueKeys: [["idempotency_key"]],
     lowerUniqueKeys: [],
     foreignKeys: [
