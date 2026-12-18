@@ -306,6 +306,27 @@ export function createMessagesRepo(ctx: RepoContext) {
     },
 
     findById,
+    /** The row a retry would collide with while the first attempt is in flight. */
+    async findSendingByIdempotencyKey(
+      accountId: string,
+      idempotencyKey: string,
+    ): Promise<MessageRecord | null> {
+      const rows = await all<typeof messages.$inferSelect>(
+        ctx,
+        db
+          .select()
+          .from(messages)
+          .where(
+            and(
+              eq(messages.accountId, accountId),
+              eq(messages.idempotencyKey, idempotencyKey),
+              eq(messages.status, "sending"),
+            ),
+          ),
+      );
+      const row = rows[0];
+      return row ? toRecord(row) : null;
+    },
   };
 }
 

@@ -24,7 +24,9 @@ export type PolicyReasonCode =
   | "empty_body"
   | "unresolved_placeholder"
   | "credential_leak"
-  | "prompt_injection";
+  | "prompt_injection"
+  | "send_in_progress"
+  | "stuck_send_recovered";
 
 export interface PolicyReason {
   code: PolicyReasonCode;

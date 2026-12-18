@@ -120,19 +120,20 @@ export function createCampaignService(deps: CampaignServiceDeps) {
       throw new Error(`no such contact: ${input.contactId}`);
     }
 
-    const enrollmentId = await deps.campaigns.enroll({
-      id: input.id,
-      campaignId: input.campaignId,
-      contactId: input.contactId,
-      nextRunAt: now(),
-    });
-
-    await deps.audit.record({
-      actor: "system",
-      action: "campaign.enrolled",
-      subjectId: enrollmentId,
-      detail: { campaignId: input.campaignId, contactId: input.contactId },
-    });
+    const enrollmentId = await deps.campaigns.enrollWithAudit(
+      {
+        id: input.id,
+        campaignId: input.campaignId,
+        contactId: input.contactId,
+        nextRunAt: now(),
+      },
+      {
+        actor: "system",
+        action: "campaign.enrolled",
+        subjectId: input.id,
+        detail: { campaignId: input.campaignId, contactId: input.contactId },
+      },
+    );
 
     return enrollmentId;
   }

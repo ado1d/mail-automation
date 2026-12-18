@@ -77,19 +77,33 @@ export function createScheduler(deps: SchedulerDeps) {
     const due = await deps.jobs.due(now(), 50);
 
     for (const job of due) {
-      if (!(await deps.jobs.markRunning(job.id))) {
+      const attempt = await deps.jobs.markRunning(job.id);
+      if (attempt === null) {
         outcome.skipped += 1;
         continue;
       }
 
       try {
         await runJob(job.kind, job.payload);
-        await deps.jobs.markDone(job.id);
-        outcome.ran += 1;
+        if (await deps.jobs.markDone(job.id, attempt)) {
+          outcome.ran += 1;
+        } else {
+          logger.warn("job state changed before it was marked done", {
+            id: job.id,
+            kind: job.kind,
+            attempt,
+          });
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : "unknown error";
         logger.warn("job failed", { id: job.id, kind: job.kind, reason });
-        await deps.jobs.markFailed(job.id, reason);
+        if (!(await deps.jobs.markFailed(job.id, reason, 3, attempt))) {
+          logger.warn("job state changed before it was marked failed", {
+            id: job.id,
+            kind: job.kind,
+            attempt,
+          });
+        }
         await deps.audit.record({
           actor: "system",
           action: "job.failed",

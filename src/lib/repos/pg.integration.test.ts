@@ -57,6 +57,9 @@ describe.runIf(Boolean(PG_URL))("repositories on PostgreSQL", () => {
         await handle.db.delete(pgSchema.auditLog).where(eq(pgSchema.auditLog.id, id));
       }
       await handle.db
+        .delete(pgSchema.auditLog)
+        .where(like(pgSchema.auditLog.subjectId, `${prefix}%`));
+      await handle.db
         .delete(pgSchema.campaigns)
         .where(like(pgSchema.campaigns.id, `${prefix}%`));
       await handle.db
@@ -187,8 +190,8 @@ describe.runIf(Boolean(PG_URL))("repositories on PostgreSQL", () => {
     const repo = jobs();
     await repo.enqueue({ id: `${prefix}-job`, kind: "digest", payload: { to: "me@acme.com" } });
 
-    expect(await repo.markRunning(`${prefix}-job`)).toBe(true);
-    expect(await repo.markRunning(`${prefix}-job`)).toBe(false);
+    expect(await repo.markRunning(`${prefix}-job`)).not.toBeNull();
+    expect(await repo.markRunning(`${prefix}-job`)).toBeNull();
     expect((await repo.get(`${prefix}-job`))?.attempts).toBe(1);
 
     await repo.markDone(`${prefix}-job`);
@@ -295,5 +298,75 @@ describe.runIf(Boolean(PG_URL))("repositories on PostgreSQL", () => {
 
     await repo.markRevoked(`${prefix}-acc`);
     expect((await repo.list())[0]?.status).toBe("revoked");
+  });
+
+  it("guards job transitions with the claim attempt", async () => {
+    const repo = jobs();
+    await repo.enqueue({ id: `${prefix}-job2`, kind: "digest" });
+    const attempt = await repo.markRunning(`${prefix}-job2`);
+    expect(attempt).not.toBeNull();
+
+    expect(await repo.markDone(`${prefix}-job2`, (attempt ?? 0) + 1)).toBe(false);
+    expect((await repo.get(`${prefix}-job2`))?.status).toBe("running");
+
+    expect(await repo.markDone(`${prefix}-job2`, attempt!)).toBe(true);
+    expect((await repo.get(`${prefix}-job2`))?.status).toBe("done");
+  });
+
+  it("finds a message only while it is sending", async () => {
+    await accounts().upsert({
+      id: `${prefix}-acc2`,
+      email: "owner2@gmail.com",
+      refreshToken: "refresh",
+      scopes: "gmail.send",
+    });
+    const repo = messages();
+    const id = await repo.upsert({
+      id: `${prefix}-inflight`,
+      accountId: `${prefix}-acc2`,
+      to: ["a@acme.com"],
+      subject: "Inflight",
+      body: "Body",
+      status: "sending",
+      source: "composer",
+      idempotencyKey: `${prefix}-inflight-key`,
+    });
+
+    expect(
+      (await repo.findSendingByIdempotencyKey(`${prefix}-acc2`, `${prefix}-inflight-key`))
+        ?.id,
+    ).toBe(id);
+
+    await repo.markSent(id, { sentAt: new Date() });
+    expect(
+      await repo.findSendingByIdempotencyKey(`${prefix}-acc2`, `${prefix}-inflight-key`),
+    ).toBeNull();
+  });
+
+  it("writes an enrolment and its audit entry in one transaction", async () => {
+    await contacts().upsert({ id: `${prefix}-c2`, email: "lee@acme.com", name: "Lee" });
+    const campaignId = await campaigns().create({
+      id: `${prefix}-camp2`,
+      name: `PG2 ${prefix}`,
+    });
+    const auditRepo = audit();
+
+    const id = await campaigns().enrollWithAudit(
+      { id: `${prefix}-e2`, campaignId, contactId: `${prefix}-c2` },
+      {
+        actor: "system",
+        action: "campaign.enrolled",
+        subjectId: `${prefix}-e2`,
+        detail: { campaignId, contactId: `${prefix}-c2` },
+      },
+    );
+
+    expect(id).toBe(`${prefix}-e2`);
+    expect((await campaigns().enrollment(campaignId, `${prefix}-c2`))?.state).toBe(
+      "active",
+    );
+    const [entry] = await auditRepo.recent(1);
+    expect(entry.action).toBe("campaign.enrolled");
+    expect(entry.subjectId).toBe(`${prefix}-e2`);
   });
 });

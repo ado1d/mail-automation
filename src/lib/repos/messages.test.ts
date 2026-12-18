@@ -107,6 +107,18 @@ describe("messages repo — lifecycle", () => {
       /not found/i,
     );
   });
+
+  it("finds a row only while it is sending", async () => {
+    const id = await repo.upsert(input({ status: "sending", idempotencyKey: "k1" }));
+
+    expect(await repo.findSendingByIdempotencyKey(ACCOUNT_ID, "k1")).toMatchObject({
+      id,
+      status: "sending",
+    });
+
+    await repo.markSent(id, { sentAt: new Date("2026-03-01T09:00:00Z") });
+    expect(await repo.findSendingByIdempotencyKey(ACCOUNT_ID, "k1")).toBeNull();
+  });
 });
 
 describe("messages repo — counters", () => {

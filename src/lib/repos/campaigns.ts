@@ -1,6 +1,7 @@
 import { and, asc, eq, lte, sql } from "drizzle-orm";
 import type { RepoContext } from "../db/context";
 import { all, run, queryDb } from "../db/context";
+import type { PgDb } from "../db/client";
 import {
   campaigns,
   campaignSteps,
@@ -319,6 +320,73 @@ export function createCampaignsRepo(ctx: RepoContext) {
       );
 
       return rows[0]?.id;
+    },
+
+    /**
+     * Enrols a contact and writes the audit entry in one transaction.
+     *
+     * The enrollment is the state; the audit is the record of it. A crash
+     * between the two would leave an enrolment with no trace, so the service
+     * uses this instead of calling `enroll` and then auditing.
+     */
+    async enrollWithAudit(
+      input: {
+        id: string;
+        campaignId: string;
+        contactId: string;
+        nextRunAt?: Date;
+      },
+      audit: {
+        actor: string;
+        action: string;
+        subjectId?: string | null;
+        detail?: Record<string, unknown>;
+      },
+    ): Promise<string> {
+      const now = new Date();
+      const values = {
+        id: input.id,
+        campaignId: input.campaignId,
+        contactId: input.contactId,
+        nextRunAt: input.nextRunAt ?? now,
+        state: "active",
+        createdAt: now,
+        updatedAt: now,
+      };
+      const auditValues = {
+        actor: audit.actor,
+        action: audit.action,
+        subjectId: audit.subjectId ?? null,
+        detail: JSON.stringify(audit.detail ?? {}),
+        createdAt: now,
+      };
+      const enrollment = (client: typeof db) =>
+        client.insert(enrollments).values(values).onConflictDoUpdate({
+          target: [enrollments.campaignId, enrollments.contactId],
+          set: { state: "active", updatedAt: now },
+        });
+      const auditRow = (client: typeof db) =>
+        client.insert(ctx.schema.auditLog).values(auditValues);
+
+      if (ctx.dialect === "postgresql") {
+        const txClient = db as unknown as {
+          transaction<T>(fn: (tx: PgDb) => Promise<T>): Promise<T>;
+        };
+        return await txClient.transaction(async (tx) => {
+          await run({ ...ctx, db: tx }, enrollment(tx));
+          await run({ ...ctx, db: tx }, auditRow(tx));
+          return input.id;
+        });
+      }
+
+      // SQLite's driver is synchronous, so the transaction can wrap both
+      // writes directly; there is no await between them.
+      db.transaction(() => {
+        enrollment(db).run();
+        auditRow(db).run();
+      });
+
+      return input.id;
     },
 
     due,

@@ -17,6 +17,9 @@ import { createLogger } from "../logging/logger";
 
 const logger = createLogger("send.service");
 
+/** How long a `sending` row may stay open before it is treated as stuck. */
+const STUCK_SEND_GRACE_MS = 5 * 60 * 1000;
+
 /** Local midnight, so "today's cap" matches the operator's day. */
 export function startOfLocalDay(at: Date): Date {
   return new Date(at.getFullYear(), at.getMonth(), at.getDate());
@@ -143,6 +146,53 @@ export function createSendService(deps: SendServiceDeps) {
         idempotencyKey: verdict.idempotencyKey,
         id: randomUUID(),
       };
+
+      // A previous attempt with this idempotency key may still be in flight, or
+      // may have died after handing the message to Gmail. Either way, never
+      // send a second time: hold the row for review instead.
+      const inFlight = await deps.messages.findSendingByIdempotencyKey(
+        deps.accountId,
+        verdict.idempotencyKey,
+      );
+      if (inFlight) {
+        const ageMs = at.getTime() - new Date(inFlight.updatedAt).getTime();
+        const recovered = ageMs > STUCK_SEND_GRACE_MS;
+
+        if (recovered) {
+          await deps.messages.markHeld(
+            inFlight.id,
+            "blocked",
+            "stuck_sending_recovery",
+          );
+          await deps.audit.record({
+            actor: "system",
+            action: "message.recovery",
+            subjectId: inFlight.id,
+            detail: { reason: "stuck_sending", ageMs },
+          });
+          logger.warn("recovered a stuck sending message", {
+            messageId: inFlight.id,
+            ageMs,
+          });
+        } else {
+          logger.warn("message send already in flight", { messageId: inFlight.id });
+        }
+
+        return {
+          messageId: inFlight.id,
+          decision: "block",
+          reasons: [
+            {
+              code: recovered ? "stuck_send_recovered" : "send_in_progress",
+              message: recovered
+                ? "A previous attempt with this message was stuck and has been held for review."
+                : "A previous attempt with this message is still in flight.",
+              severity: "block",
+            },
+          ],
+          idempotencyKey: verdict.idempotencyKey,
+        };
+      }
 
       if (verdict.decision === "block") {
         const messageId = await deps.messages.upsert({

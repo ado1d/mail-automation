@@ -36,6 +36,15 @@ export function createJobsRepo(ctx: RepoContext) {
   const db = queryDb(ctx);
   const jobs = ctx.schema.jobs;
 
+  async function get(id: string): Promise<JobRecord | null> {
+    const rows = await all<typeof jobs.$inferSelect>(
+      ctx,
+      db.select().from(jobs).where(eq(jobs.id, id)),
+    );
+    const row = rows[0];
+    return row ? toRecord(row) : null;
+  }
+
   return {
     async enqueue(input: JobInput): Promise<string> {
       const now = new Date();
@@ -83,14 +92,7 @@ export function createJobsRepo(ctx: RepoContext) {
       return rows.map(toRecord);
     },
 
-    async get(id: string): Promise<JobRecord | null> {
-      const rows = await all<typeof jobs.$inferSelect>(
-        ctx,
-        db.select().from(jobs).where(eq(jobs.id, id)),
-      );
-      const row = rows[0];
-      return row ? toRecord(row) : null;
-    },
+    get,
 
     async list(limit = 100): Promise<JobRecord[]> {
       const rows = await all<typeof jobs.$inferSelect>(
@@ -104,51 +106,85 @@ export function createJobsRepo(ctx: RepoContext) {
      * Claims a job for this pass.
      *
      * The update is conditional on the job still being pending, so two
-     * schedulers cannot both take the same one.
+     * schedulers cannot both take the same one. Returns the claim's attempt
+     * number, which every later transition must present, so a worker that was
+     * superseded cannot mark the job done or failed.
      */
-    async markRunning(id: string): Promise<boolean> {
-      const result = await run(
+    async markRunning(id: string): Promise<number | null> {
+      const rows = await all<{ attempts: number }>(
         ctx,
         db
           .update(jobs)
-          .set({ status: "running", attempts: sql`${jobs.attempts} + 1`, updatedAt: new Date() })
-          .where(and(eq(jobs.id, id), eq(jobs.status, "pending"))),
+          .set({
+            status: "running",
+            attempts: sql`${jobs.attempts} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(jobs.id, id), eq(jobs.status, "pending")))
+          .returning({ attempts: jobs.attempts }),
       );
-
-      return result.changes > 0;
-    },
-
-    async markDone(id: string): Promise<void> {
-      await run(
-        ctx,
-        db.update(jobs)
-          .set({ status: "done", lastError: null, updatedAt: new Date() })
-          .where(eq(jobs.id, id)),
-      );
+      return rows[0]?.attempts ?? null;
     },
 
     /**
-     * Records a failure. A job that has been tried too many times is parked
-     * as `failed` rather than retried forever.
+     * Marks a claimed job done.
+     *
+     * The attempt guard means a worker that lost the lease cannot overwrite a
+     * newer claim, and the status guard means a job that was reset or finished
+     * is not touched again.
      */
-    async markFailed(id: string, reason: string, maxAttempts = 3): Promise<void> {
-      const job = await this.get(id);
-      if (!job) return;
+    async markDone(id: string, attempt?: number): Promise<boolean> {
+      const conditions = [eq(jobs.id, id), eq(jobs.status, "running")];
+      if (attempt !== undefined) conditions.push(eq(jobs.attempts, attempt));
 
-      const exhausted = job.attempts >= maxAttempts;
+      const result = await run(
+        ctx,
+        db.update(jobs)
+          .set({ status: "done", lastError: null, updatedAt: new Date() })
+          .where(and(...conditions)),
+      );
+      return result.changes > 0;
+    },
 
-      await run(
+    /**
+     * Records a failure for a claimed job.
+     *
+     * A job that has been tried too many times is parked as `failed` rather
+     * than retried forever. When the attempt is supplied (the scheduler passes
+     * its lease) the update is conditional on that exact claim; otherwise it
+     * falls back to reading the job first.
+     */
+    async markFailed(
+      id: string,
+      reason: string,
+      maxAttempts = 3,
+      attempt?: number,
+    ): Promise<boolean> {
+      const current = attempt === undefined ? await get(id) : null;
+      if (attempt === undefined && !current) return false;
+
+      const claimedAttempt = attempt ?? current!.attempts;
+      const exhausted = claimedAttempt >= maxAttempts;
+
+      const result = await run(
         ctx,
         db.update(jobs)
           .set({
             status: exhausted ? "failed" : "pending",
             lastError: reason,
             // A retry waits a minute, so a broken job cannot spin the queue.
-            runAt: exhausted ? job.runAt : new Date(Date.now() + 60_000),
+            runAt: exhausted ? new Date() : new Date(Date.now() + 60_000),
             updatedAt: new Date(),
           })
-          .where(eq(jobs.id, id)),
+          .where(
+            and(
+              eq(jobs.id, id),
+              eq(jobs.status, "running"),
+              eq(jobs.attempts, claimedAttempt),
+            ),
+          ),
       );
+      return result.changes > 0;
     },
 
     /** Puts jobs left `running` by a dead process back in the queue. */

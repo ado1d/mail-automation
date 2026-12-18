@@ -64,8 +64,32 @@ describe("jobs repo", () => {
   it("lets only one caller claim a job", async () => {
     await repo.enqueue({ id: "j1", kind: "digest" });
 
-    expect(await repo.markRunning("j1")).toBe(true);
-    expect(await repo.markRunning("j1")).toBe(false);
+    expect(await repo.markRunning("j1")).not.toBeNull();
+    expect(await repo.markRunning("j1")).toBeNull();
+  });
+
+  it("requires the claim attempt to finish a job", async () => {
+    await repo.enqueue({ id: "j1", kind: "digest" });
+    const attempt = await repo.markRunning("j1");
+    expect(attempt).not.toBeNull();
+
+    expect(await repo.markDone("j1", (attempt ?? 0) + 1)).toBe(false);
+    expect((await repo.get("j1"))?.status).toBe("running");
+
+    expect(await repo.markDone("j1", attempt!)).toBe(true);
+    expect((await repo.get("j1"))?.status).toBe("done");
+  });
+
+  it("requires the claim attempt to record a failure", async () => {
+    await repo.enqueue({ id: "j1", kind: "digest" });
+    const attempt = await repo.markRunning("j1");
+    expect(attempt).not.toBeNull();
+
+    expect(await repo.markFailed("j1", "stale", 3, (attempt ?? 0) + 1)).toBe(false);
+    expect((await repo.get("j1"))?.status).toBe("running");
+
+    expect(await repo.markFailed("j1", "boom", 3, attempt!)).toBe(true);
+    expect((await repo.get("j1"))?.status).toBe("pending");
   });
 
   it("counts the attempt when it claims a job", async () => {

@@ -216,6 +216,11 @@ PG_TEST_URL='postgresql://user:password@host.../neondb?sslmode=require' npm test
 Leave `DATABASE_URL` unset to stay on SQLite; set it to the pooled Neon URL
 to run on PostgreSQL.
 
+PR3 made the queue and send path safe against retries and crashes: job
+transitions carry the claim attempt, a second send with an in-flight
+idempotency key is blocked (or the stuck row is held for review), and a
+campaign enrolment writes its audit entry in the same transaction.
+
 ### The layering rule
 
 `app/` (thin routes) → `lib/` services → `lib/repos` → `lib/clients`. No module

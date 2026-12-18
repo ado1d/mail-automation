@@ -3,6 +3,7 @@ import { createDatabase, type DatabaseHandle } from "../db/client";
 import { sqliteContext } from "../db/context";
 import { createCampaignsRepo } from "./campaigns";
 import { createContactsRepo } from "./contacts";
+import { createAuditRepo } from "./audit";
 
 let handle: DatabaseHandle;
 let repo: ReturnType<typeof createCampaignsRepo>;
@@ -181,5 +182,27 @@ describe("campaigns repo", () => {
     await repo.remove("camp-1");
 
     expect(await repo.get("camp-1")).toBeNull();
+  });
+
+  it("writes the enrolment and the audit entry together", async () => {
+    await repo.create({ id: "camp-1", name: "October" });
+    const audit = createAuditRepo(sqliteContext(handle.db));
+
+    const id = await repo.enrollWithAudit(
+      { id: "e1", campaignId: "camp-1", contactId: "c1" },
+      {
+        actor: "system",
+        action: "campaign.enrolled",
+        subjectId: "e1",
+        detail: { campaignId: "camp-1", contactId: "c1" },
+      },
+    );
+
+    expect(id).toBe("e1");
+    expect((await repo.enrollment("camp-1", "c1"))?.state).toBe("active");
+
+    const [entry] = await audit.recent(1);
+    expect(entry.action).toBe("campaign.enrolled");
+    expect(entry.subjectId).toBe("e1");
   });
 });

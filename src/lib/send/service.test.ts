@@ -258,3 +258,61 @@ describe("send service — duplicates and failures", () => {
     expect(retry.gmailMessageId).toBe("g-2");
   });
 });
+
+describe("send service — stuck sends", () => {
+  async function waitForSending(): Promise<void> {
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const rows = await messages.listRecent(10);
+      if (rows.some((row) => row.status === "sending")) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error("the message never reached the sending state");
+  }
+
+  it("holds a second send while the first is in flight", async () => {
+    let release!: (value: { id: string; threadId: string }) => void;
+    const gate = new Promise<{ id: string; threadId: string }>((resolve) => {
+      release = resolve;
+    });
+    const send = vi.fn(() => gate);
+    provider.send = send as unknown as MailProvider["send"];
+
+    const first = service().send(email(), { source: "composer" });
+    await waitForSending();
+
+    const second = await service().send(email(), { source: "composer" });
+
+    expect(second.decision).toBe("block");
+    expect(second.reasons[0].code).toBe("send_in_progress");
+    expect(second.messageId).toBe((await messages.listRecent(1))[0]?.id);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    release({ id: "g-1", threadId: "t-1" });
+    expect((await first).decision).toBe("send");
+  });
+
+  it("recovers a stuck sending row instead of resending", async () => {
+    const first = await service().send(email(), { source: "composer" });
+    expect(first.decision).toBe("send");
+
+    // Simulate a crash after Gmail accepted the message but before the row
+    // was marked sent, and age it past the recovery grace period.
+    handle.raw
+      .prepare("update messages set status = 'sending', updated_at = ? where id = ?")
+      .run(
+        new Date(NOW.getTime() - 10 * 60 * 1000).toISOString(),
+        first.messageId,
+      );
+
+    const retry = await service().send(email(), { source: "composer" });
+
+    expect(retry.decision).toBe("block");
+    expect(retry.reasons[0].code).toBe("stuck_send_recovered");
+    expect(retry.messageId).toBe(first.messageId);
+
+    const recovered = await messages.findById(first.messageId);
+    expect(recovered?.status).toBe("blocked");
+    expect(recovered?.blockReason).toBe("stuck_sending_recovery");
+    expect(provider.send).toHaveBeenCalledTimes(1);
+  });
+});
