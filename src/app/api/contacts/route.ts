@@ -62,7 +62,7 @@ export async function POST(request: Request): Promise<Response> {
     const body = contactSchema.parse(await readJson(request));
     const { contacts } = getContainer();
 
-    const id = contacts.upsert({
+    const id = await contacts.upsert({
       id: randomUUID(),
       email: body.email,
       name: body.name ?? null,

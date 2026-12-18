@@ -40,7 +40,7 @@ export async function GET(request: Request): Promise<Response> {
     if (!limit.allowed) return rateLimitResponse(limit);
 
     const { allowlist } = getContainer();
-    const rules = allowlist.list();
+    const rules = await allowlist.list();
     return Response.json({ rules });
   } catch (error) {
     return handleRouteError(error, "listing allowlist rules failed");
@@ -80,16 +80,18 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const { allowlist, audit } = getContainer();
-    const added = parsed.map((rule) => {
-      const id = allowlist.add({ pattern: rule.pattern, mode: rule.mode });
-      audit.record({
-        actor: "user",
-        action: "allowlist.added",
-        subjectId: String(id),
-        detail: { pattern: rule.pattern, mode: rule.mode },
-      });
-      return { id, pattern: rule.pattern, mode: rule.mode };
-    });
+    const added = await Promise.all(
+      parsed.map(async (rule) => {
+        const id = await allowlist.add({ pattern: rule.pattern, mode: rule.mode });
+        await audit.record({
+          actor: "user",
+          action: "allowlist.added",
+          subjectId: String(id),
+          detail: { pattern: rule.pattern, mode: rule.mode },
+        });
+        return { id, pattern: rule.pattern, mode: rule.mode };
+      }),
+    );
 
     // Keep the single-rule response shape the original caller expects.
     if (body.pattern && !body.patterns) {
@@ -126,8 +128,8 @@ export async function DELETE(request: Request): Promise<Response> {
     }
 
     const { allowlist, audit } = getContainer();
-    allowlist.remove(id);
-    audit.record({
+    await allowlist.remove(id);
+    await audit.record({
       actor: "user",
       action: "allowlist.removed",
       subjectId: String(id),

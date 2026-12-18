@@ -1,10 +1,11 @@
 # Neon PostgreSQL setup
 
-This phase (PR1) delivers the PostgreSQL schema, the baseline migration, and
-the SQLite → Neon migration tooling. **The application runtime is still
-SQLite.** Cutting the app over to Neon is a separate phase (PR4); until then
-`DATABASE_URL` is not used by the runtime and `MAIL_DB_PATH` remains the active
-SQLite path.
+This phase (PR1) delivered the PostgreSQL schema, the baseline migration, and
+the SQLite → Neon migration tooling. PR2c wires the PostgreSQL runtime: when
+`DATABASE_URL` is set the container uses Neon (pooled URL) and every
+repository runs on `postgresContext`; unset, it runs on SQLite. The data
+cutover and the default flip are PR4, so `DATABASE_URL` stays commented until
+then.
 
 Keep connection strings in `.env.local` or the deployment secret manager; never
 commit them.
@@ -101,9 +102,10 @@ If the process dies after `COMMIT` but before reporting success, re-run
 written. The migration takes a transaction-scoped advisory lock, so only one
 live migration runs at a time; a concurrent run fails fast with a lock error.
 
-Cutover (pointing the app runtime at Neon and restarting) is a separate phase.
-Do not set `DATABASE_URL` for the running app until the PostgreSQL runtime is
-wired; until then the app continues on SQLite.
+Cutover (running the data migration and pointing the app runtime at Neon) is
+PR4. PR2c wires the PostgreSQL container, but `DATABASE_URL` stays commented
+so the running app keeps using SQLite. At cutover: set `DATABASE_URL` to the
+pooled Neon URL, restart, and confirm `/api/health` and a write land in Neon.
 
 Rollback: redeploy the previous SQLite release, restore the SQLite backup, and
 restore the old environment/`MAIL_TOKEN_KEY`. Writes made to Neon after cutover

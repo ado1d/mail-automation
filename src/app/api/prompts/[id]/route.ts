@@ -13,11 +13,11 @@ export async function DELETE(
     const { id } = await context.params;
     const { savedPrompts } = getContainer();
 
-    if (!savedPrompts.get(id)) {
+    if (!(await savedPrompts.get(id))) {
       return Response.json({ error: "No such template." }, { status: 404 });
     }
 
-    savedPrompts.remove(id);
+    await savedPrompts.remove(id);
     return new Response(null, { status: 204 });
   } catch (error) {
     return handleRouteError(error, "deleting prompt failed");

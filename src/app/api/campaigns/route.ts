@@ -35,14 +35,16 @@ export async function GET(request: Request): Promise<Response> {
     if (!limit.allowed) return rateLimitResponse(limit);
 
     const { campaigns } = getContainer();
-
-    return Response.json({
-      campaigns: (await campaigns.list()).map((campaign) => ({
+    const list = await campaigns.list();
+    const detailed = await Promise.all(
+      list.map(async (campaign) => ({
         ...campaign,
-        steps: campaigns.steps(campaign.id),
-        enrollments: campaigns.enrollments(campaign.id),
+        steps: await campaigns.steps(campaign.id),
+        enrollments: await campaigns.enrollments(campaign.id),
       })),
-    });
+    );
+
+    return Response.json({ campaigns: detailed });
   } catch (error) {
     return handleRouteError(error, "listing campaigns failed");
   }

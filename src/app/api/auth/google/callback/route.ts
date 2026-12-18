@@ -40,13 +40,13 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const email = await fetchUserEmail(tokens.accessToken);
 
     const existing = await accounts.findByEmail(email);
-    accounts.upsert({
+    await accounts.upsert({
       id: existing?.id ?? randomUUID(),
       email,
       refreshToken: tokens.refreshToken,
       scopes: tokens.scopes.join(" "),
     });
-    audit.record({ actor: "user", action: "gmail.connected", detail: { email } });
+    await audit.record({ actor: "user", action: "gmail.connected", detail: { email } });
 
     return back(request, "connected=1");
   } catch (error) {
@@ -55,7 +55,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       reason: error instanceof Error ? error.message : "unknown error",
       stack: error instanceof Error ? error.stack : undefined,
     });
-    audit.record({
+    await audit.record({
       actor: "user",
       action: "gmail.connect_failed",
       detail: { message: error instanceof Error ? error.message : "unknown" },

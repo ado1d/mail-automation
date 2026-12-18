@@ -197,7 +197,12 @@ run on SQLite.
 PR2a added the `pg`/Pool + node-postgres client and kept the runtime on
 SQLite. PR2b converted the repositories and services to async behind a
 `RepoContext` (`sqliteContext`/`postgresContext`), so each repository runs
-against the active dialect; the app runtime is still SQLite.
+against the active dialect. PR2c wires the PostgreSQL runtime: when
+`DATABASE_URL` is set, the container opens Neon with the pooled URL and builds
+every repository on `postgresContext`; when it is unset (the default), the app
+runs on SQLite at `MAIL_DB_PATH`. The choice is per process, so rolling back is
+an environment change plus a restart. The cutover phase (PR4) runs the data
+migration and flips `.env.local` to the pooled Neon URL.
 
 The repository suite runs against an in-memory SQLite database. Seven
 PostgreSQL integration tests in `src/lib/repos/pg.integration.test.ts` run only
@@ -208,8 +213,8 @@ and clean up every row they create:
 PG_TEST_URL='postgresql://user:password@host.../neondb?sslmode=require' npm test
 ```
 
-Leave `DATABASE_URL` unset until the cutover phase (the container reports a
-clear error if it is set).
+Leave `DATABASE_URL` unset to stay on SQLite; set it to the pooled Neon URL
+to run on PostgreSQL.
 
 ### The layering rule
 

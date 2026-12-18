@@ -3,8 +3,14 @@ import type { LlmProvider } from "./ai/types";
 import { createOpenAiProvider } from "./ai/openai";
 import { createComposeService, type ComposeService } from "./compose/service";
 import { getConfig, type AppConfig } from "./config";
-import { createSqliteDatabase, getSyncDb, type DatabaseHandle } from "./db/client";
-import { sqliteContext } from "./db/context";
+import {
+  createPostgresDatabase,
+  createSqliteDatabase,
+  getSyncDb,
+  type DatabaseHandle,
+  type PostgresDatabaseHandle,
+} from "./db/client";
+import { postgresContext, sqliteContext, type RepoContext } from "./db/context";
 import { createGmailClient } from "./mail/gmail-client";
 import { createGmailProvider } from "./mail/gmail";
 import type { MailProvider } from "./mail/types";
@@ -57,27 +63,18 @@ export interface Container {
   jobs: JobsRepo;
   campaigns: CampaignsRepo;
   /** The underlying database handle, for direct SQL when needed. */
-  dbHandle: DatabaseHandle;
+  dbHandle: DatabaseHandle | PostgresDatabaseHandle;
 }
 
-let dbHandle: DatabaseHandle | null = null;
+let sqliteHandle: DatabaseHandle | null = null;
+let postgresHandle: PostgresDatabaseHandle | null = null;
 let container: Container | null = null;
 
-function getDbHandle(config: AppConfig): DatabaseHandle {
-  if (!dbHandle) {
-    if (config.databaseUrl) {
-      throw new Error(
-        "PostgreSQL runtime wiring lands in PR2b. For now run on SQLite with MAIL_DB_PATH (DATABASE_URL is unset by default).",
-      );
-    }
-    dbHandle = createSqliteDatabase(config.dbPath);
-  }
-  return dbHandle;
-}
-
-/** Builds a container over an explicit database handle (used by tests). */
-export function createContainer(config: AppConfig, handle: DatabaseHandle): Container {
-  const ctx = sqliteContext(getSyncDb(handle));
+function buildContainer(
+  config: AppConfig,
+  ctx: RepoContext,
+  handle: DatabaseHandle | PostgresDatabaseHandle,
+): Container {
   return {
     config,
     accounts: createAccountsRepo(ctx, config.tokenKey),
@@ -94,12 +91,41 @@ export function createContainer(config: AppConfig, handle: DatabaseHandle): Cont
   };
 }
 
+/** Builds a container over an explicit SQLite handle (used by tests). */
+export function createContainer(config: AppConfig, handle: DatabaseHandle): Container {
+  return buildContainer(config, sqliteContext(getSyncDb(handle)), handle);
+}
+
+/** Builds a container over an explicit PostgreSQL handle (used by tests/smokes). */
+export function createPostgresContainer(
+  config: AppConfig,
+  handle: PostgresDatabaseHandle,
+): Container {
+  return buildContainer(config, postgresContext(handle.db), handle);
+}
+
+function getSqliteHandle(config: AppConfig): DatabaseHandle {
+  if (!sqliteHandle) sqliteHandle = createSqliteDatabase(config.dbPath);
+  return sqliteHandle;
+}
+
+function getPostgresHandle(config: AppConfig): PostgresDatabaseHandle {
+  if (!postgresHandle && config.databaseUrl) {
+    postgresHandle = createPostgresDatabase(config.databaseUrl);
+  }
+  if (!postgresHandle) {
+    throw new Error("No PostgreSQL database configured.");
+  }
+  return postgresHandle;
+}
+
 export function getContainer(): Container {
   if (!container) {
     const config = getConfig();
     setLogLevel(config.logLevel);
-    const handle = getDbHandle(config);
-    container = createContainer(config, handle);
+    container = config.databaseUrl
+      ? createPostgresContainer(config, getPostgresHandle(config))
+      : createContainer(config, getSqliteHandle(config));
   }
   return container;
 }
@@ -299,4 +325,10 @@ export function resetContainerForTests(): void {
   container = null;
   writer = null;
   provider = null;
+  if (postgresHandle) {
+    // Closing the pool is the only way to release its connections in tests.
+    const handle = postgresHandle;
+    postgresHandle = null;
+    void handle.close();
+  }
 }

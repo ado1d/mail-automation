@@ -26,14 +26,15 @@ export async function GET(request: Request): Promise<Response> {
     if (!limit.allowed) return rateLimitResponse(limit);
 
     const { jobs } = getContainer();
+    const [pending, running, done, failed] = await Promise.all([
+      jobs.countByStatus("pending"),
+      jobs.countByStatus("running"),
+      jobs.countByStatus("done"),
+      jobs.countByStatus("failed"),
+    ]);
 
     return Response.json({
-      queue: {
-        pending: jobs.countByStatus("pending"),
-        running: jobs.countByStatus("running"),
-        done: jobs.countByStatus("done"),
-        failed: jobs.countByStatus("failed"),
-      },
+      queue: { pending, running, done, failed },
     });
   } catch (error) {
     return handleRouteError(error, "reading the queue failed");
