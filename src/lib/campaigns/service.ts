@@ -75,15 +75,15 @@ export function createCampaignService(deps: CampaignServiceDeps) {
   const now = deps.now ?? (() => new Date());
 
   /** Creates a campaign and its steps. */
-  function create(input: CampaignCreateInput): string {
-    const campaignId = deps.campaigns.create({
+  async function create(input: CampaignCreateInput): Promise<string> {
+    const campaignId = await deps.campaigns.create({
       id: input.id,
       name: input.name,
       scheduleCron: input.scheduleCron ?? null,
     });
 
     for (const step of input.steps) {
-      deps.campaigns.addStep({
+      await deps.campaigns.addStep({
         id: step.id,
         campaignId,
         stepNo: step.stepNo,
@@ -92,7 +92,7 @@ export function createCampaignService(deps: CampaignServiceDeps) {
       });
     }
 
-    deps.audit.record({
+    await deps.audit.record({
       actor: "system",
       action: "campaign.created",
       subjectId: campaignId,
@@ -103,29 +103,31 @@ export function createCampaignService(deps: CampaignServiceDeps) {
   }
 
   /** Enrols a contact, starting at the first step. */
-  function enroll(input: {
+  async function enroll(input: {
     id: string;
     campaignId: string;
     contactId: string;
-  }): string {
-    const campaign = deps.campaigns.get(input.campaignId);
+  }): Promise<string> {
+    const campaign = await deps.campaigns.get(input.campaignId);
     if (!campaign) {
       throw new Error(`no such campaign: ${input.campaignId}`);
     }
 
-    const contact = deps.contacts.list().find((c) => c.id === input.contactId);
+    const contact = (await deps.contacts.list()).find(
+      (c) => c.id === input.contactId,
+    );
     if (!contact) {
       throw new Error(`no such contact: ${input.contactId}`);
     }
 
-    const enrollmentId = deps.campaigns.enroll({
+    const enrollmentId = await deps.campaigns.enroll({
       id: input.id,
       campaignId: input.campaignId,
       contactId: input.contactId,
       nextRunAt: now(),
     });
 
-    deps.audit.record({
+    await deps.audit.record({
       actor: "system",
       action: "campaign.enrolled",
       subjectId: enrollmentId,
@@ -141,12 +143,12 @@ export function createCampaignService(deps: CampaignServiceDeps) {
    * The job id is derived from the campaign and the contact, so queueing the
    * same enrolment twice does not create a second job.
    */
-  function queueDue(limit = 50): number {
-    const due = deps.campaigns.due(now(), limit);
+  async function queueDue(limit = 50): Promise<number> {
+    const due = await deps.campaigns.due(now(), limit);
     let queued = 0;
 
     for (const enrollment of due) {
-      deps.jobs.enqueue({
+      await deps.jobs.enqueue({
         id: campaignStepJobId(enrollment.campaignId, enrollment.contactId),
         kind: "campaign.step",
         payload: {
@@ -174,7 +176,7 @@ export function createCampaignService(deps: CampaignServiceDeps) {
   }): Promise<CampaignRunOutcome> {
     const outcome: CampaignRunOutcome = { sent: 0, held: 0, skipped: 0, failed: 0 };
 
-    const campaign = deps.campaigns.get(input.campaignId);
+    const campaign = await deps.campaigns.get(input.campaignId);
     if (!campaign) throw new Error(`no such campaign: ${input.campaignId}`);
 
     if (campaign.status !== "active") {
@@ -186,7 +188,10 @@ export function createCampaignService(deps: CampaignServiceDeps) {
       return outcome;
     }
 
-    const enrollment = deps.campaigns.enrollment(input.campaignId, input.contactId);
+    const enrollment = await deps.campaigns.enrollment(
+      input.campaignId,
+      input.contactId,
+    );
     if (!enrollment) {
       logger.info("skipping a contact who is not enrolled", {
         campaignId: input.campaignId,
@@ -205,10 +210,12 @@ export function createCampaignService(deps: CampaignServiceDeps) {
       return outcome;
     }
 
-    const contact = deps.contacts.list().find((c) => c.id === input.contactId);
+    const contact = (await deps.contacts.list()).find(
+      (c) => c.id === input.contactId,
+    );
     if (!contact) throw new Error(`no such contact: ${input.contactId}`);
 
-    const steps = deps.campaigns.steps(input.campaignId);
+    const steps = await deps.campaigns.steps(input.campaignId);
     if (steps.length === 0) throw new Error("the campaign has no steps");
 
     const [step] = steps;
@@ -237,10 +244,10 @@ export function createCampaignService(deps: CampaignServiceDeps) {
       costMicros: draft.costMicros,
     });
 
-    const next = deps.campaigns.nextStep(input.campaignId, step.stepNo);
-    deps.campaigns.advance(input.campaignId, input.contactId, next, now());
+    const next = await deps.campaigns.nextStep(input.campaignId, step.stepNo);
+    await deps.campaigns.advance(input.campaignId, input.contactId, next, now());
 
-    deps.audit.record({
+    await deps.audit.record({
       actor: "system",
       action: "campaign.step.sent",
       subjectId: result.messageId,
@@ -265,10 +272,10 @@ export function createCampaignService(deps: CampaignServiceDeps) {
   }
 
   /** Stops sending to someone. A later step cannot bring them back. */
-  function unsubscribe(campaignId: string, contactId: string): void {
-    deps.campaigns.unsubscribe(campaignId, contactId);
+  async function unsubscribe(campaignId: string, contactId: string): Promise<void> {
+    await deps.campaigns.unsubscribe(campaignId, contactId);
 
-    deps.audit.record({
+    await deps.audit.record({
       actor: "system",
       action: "campaign.unsubscribed",
       subjectId: `${campaignId}:${contactId}`,

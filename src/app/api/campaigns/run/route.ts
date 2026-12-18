@@ -31,7 +31,7 @@ export async function POST(request: Request): Promise<Response> {
     if (!limit.allowed) return rateLimitResponse(limit);
 
     const input = runSchema.parse(await readJson(request));
-    const outcome = await getCampaignService().runNow(input);
+    const outcome = await (await getCampaignService()).runNow(input);
 
     return Response.json({ outcome });
   } catch (error) {

@@ -1,5 +1,6 @@
 import { desc, eq } from "drizzle-orm";
-import type { Db } from "../db/client";
+import type { RepoContext } from "../db/context";
+import { all, run, queryDb } from "../db/context";
 import { drafts } from "../db/schema";
 
 export interface DraftInput {
@@ -24,54 +25,56 @@ export interface DraftRecord {
  * itself holds the content; this table records why it was held and which
  * message it belongs to, so the drafts screen can join the two.
  */
-export function createDraftsRepo(db: Db) {
+export function createDraftsRepo(ctx: RepoContext) {
+  const db = queryDb(ctx);
+  const drafts = ctx.schema.drafts;
+
   return {
-    upsert(input: DraftInput): string {
-      const [row] = db
-        .insert(drafts)
-        .values({
-          id: input.id,
-          messageId: input.messageId,
-          reasonBlocked: input.reasonBlocked ?? null,
-          reviewToken: input.reviewToken ?? null,
-          createdAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: drafts.id,
-          set: {
+    async upsert(input: DraftInput): Promise<string> {
+      const rows = await all<{ id: string }>(
+        ctx,
+        db
+          .insert(drafts)
+          .values({
+            id: input.id,
             messageId: input.messageId,
             reasonBlocked: input.reasonBlocked ?? null,
             reviewToken: input.reviewToken ?? null,
-          },
-        })
-        .returning({ id: drafts.id })
-        .all();
+            createdAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: drafts.id,
+            set: {
+              messageId: input.messageId,
+              reasonBlocked: input.reasonBlocked ?? null,
+              reviewToken: input.reviewToken ?? null,
+            },
+          })
+          .returning({ id: drafts.id }),
+      );
 
-      return row.id;
+      return rows[0]?.id;
     },
 
-    findByMessageId(messageId: string): DraftRecord | null {
-      const row = db
-        .select()
-        .from(drafts)
-        .where(eq(drafts.messageId, messageId))
-        .get();
-
+    async findByMessageId(messageId: string): Promise<DraftRecord | null> {
+      const rows = await all<typeof drafts.$inferSelect>(
+        ctx,
+        db.select().from(drafts).where(eq(drafts.messageId, messageId)),
+      );
+      const row = rows[0];
       return row ? toRecord(row) : null;
     },
 
-    list(limit = 50): DraftRecord[] {
-      return db
-        .select()
-        .from(drafts)
-        .orderBy(desc(drafts.createdAt))
-        .limit(limit)
-        .all()
-        .map(toRecord);
+    async list(limit = 50): Promise<DraftRecord[]> {
+      const rows = await all<typeof drafts.$inferSelect>(
+        ctx,
+        db.select().from(drafts).orderBy(desc(drafts.createdAt)).limit(limit),
+      );
+      return rows.map(toRecord);
     },
 
-    delete(id: string): void {
-      db.delete(drafts).where(eq(drafts.id, id)).run();
+    async delete(id: string): Promise<void> {
+      await run(ctx, db.delete(drafts).where(eq(drafts.id, id)));
     },
   };
 }

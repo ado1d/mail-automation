@@ -1,11 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { desc } from "drizzle-orm";
 import { createComposeService } from "./service";
 import type { EmailWriter } from "../ai/writer";
 import type { ComposeRequest } from "../ai/prompts";
 import { createDatabase, type DatabaseHandle } from "../db/client";
+import { sqliteContext } from "../db/context";
 import { createAuditRepo } from "../repos/audit";
-import { auditLog as testAuditLog } from "../db/test-schema";
 
 let handle: DatabaseHandle;
 let audit: ReturnType<typeof createAuditRepo>;
@@ -28,39 +27,7 @@ function writer(overrides: Partial<EmailWriter> = {}): EmailWriter {
 
 beforeEach(() => {
   handle = createDatabase(":memory:");
-  // Create test-specific audit repo using test schema
-  const testAudit = handle.db;
-  audit = {
-    record(input: { actor: string; action: string; subjectId?: string | null; detail?: Record<string, unknown> }): number {
-      const result = testAudit
-        .insert(testAuditLog)
-        .values({
-          actor: input.actor,
-          action: input.action,
-          subjectId: input.subjectId ?? null,
-          detail: JSON.stringify(input.detail ?? {}),
-          createdAt: new Date(),
-        })
-        .run();
-      return Number(result.lastInsertRowid);
-    },
-    recent(limit = 50) {
-      return testAudit
-        .select()
-        .from(testAuditLog)
-        .orderBy(desc(testAuditLog.id))
-        .limit(limit)
-        .all()
-        .map((row) => ({
-          id: row.id,
-          actor: row.actor,
-          action: row.action,
-          subjectId: row.subjectId,
-          detail: JSON.parse(row.detail),
-          createdAt: row.createdAt,
-        }));
-    },
-  };
+  audit = createAuditRepo(sqliteContext(handle.db));
 });
 
 describe("compose service — generate", () => {
@@ -154,7 +121,7 @@ describe("compose service — generate", () => {
       grounding: { contact: { email: "sam@acme.com" }, facts: "net 30" },
     });
 
-    const entry = audit.recent(1)[0];
+    const entry = (await audit.recent(1))[0];
     expect(entry.action).toBe("draft.generated");
     expect(entry.detail).toMatchObject({
       prompt: "follow up on invoice 42",
@@ -181,7 +148,7 @@ describe("compose service — generate", () => {
       /provider is down/,
     );
 
-    const entry = audit.recent(1)[0];
+    const entry = (await audit.recent(1))[0];
     expect(entry.action).toBe("draft.failed");
     expect(entry.detail).toMatchObject({ reason: "provider is down" });
   });
@@ -190,7 +157,7 @@ describe("compose service — generate", () => {
     const service = createComposeService({ writer: writer(), audit });
     await service.generate({ prompt: "x".repeat(2000) });
 
-    const prompt = audit.recent(1)[0].detail.prompt as string;
+    const prompt = (await audit.recent(1))[0].detail.prompt as string;
     expect(prompt.length).toBeLessThanOrEqual(501);
   });
 
@@ -219,7 +186,7 @@ describe("compose service — refine", () => {
       instruction: "make it shorter",
     });
 
-    const entry = audit.recent(1)[0];
+    const entry = (await audit.recent(1))[0];
     expect(entry.action).toBe("draft.refined");
     expect(entry.detail).toMatchObject({ prompt: "make it shorter" });
     expect(JSON.stringify(entry.detail)).not.toContain("A long body");
@@ -238,6 +205,6 @@ describe("compose service — refine", () => {
     await expect(
       service.refine({ draft: { subject: "S", body: "B" }, instruction: "x" }),
     ).rejects.toThrow(/timeout/);
-    expect(audit.recent(1)[0].action).toBe("draft.failed");
+    expect((await audit.recent(1))[0].action).toBe("draft.failed");
   });
 });

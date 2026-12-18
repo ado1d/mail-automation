@@ -86,7 +86,7 @@ function AccountsSkeleton() {
 async function Accounts() {
   await connection();
   const { accounts, config } = getContainer();
-  const connected = accounts.list();
+  const connected = await accounts.list();
 
   if (!config.google.configured) {
     return (

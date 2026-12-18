@@ -11,7 +11,7 @@ export async function GET(): Promise<Response> {
     const { accounts, config } = getContainer();
     return Response.json({
       ok: true,
-      accounts: accounts.list().length,
+      accounts: (await accounts.list()).length,
       googleConfigured: config.google.configured,
       // The UI and the smoke tests branch on whether drafting is possible, so
       // report it here rather than making every client probe an AI route.

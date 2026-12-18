@@ -32,17 +32,19 @@ export default function CampaignsPage() {
 async function CampaignsData() {
   await connection();
   const container = getContainer();
-  const connected = container.accounts
-    .list()
-    .some((account) => account.status === "connected");
+  const accounts = await container.accounts.list();
+  const connected = accounts.some((account) => account.status === "connected");
 
-  const campaigns = container.campaigns.list().map((campaign) => ({
-    ...campaign,
-    steps: container.campaigns.steps(campaign.id),
-    enrollments: container.campaigns.enrollments(campaign.id),
-  }));
+  const campaigns = await container.campaigns.list();
+  const detail = await Promise.all(
+    campaigns.map(async (campaign) => ({
+      ...campaign,
+      steps: await container.campaigns.steps(campaign.id),
+      enrollments: await container.campaigns.enrollments(campaign.id),
+    })),
+  );
 
-  return <Campaigns campaigns={campaigns} connected={connected} />;
+  return <Campaigns campaigns={detail} connected={connected} />;
 }
 
 function CampaignsSkeleton() {

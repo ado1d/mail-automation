@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig, type AppConfig } from "../config";
 import { createDatabase, type DatabaseHandle } from "../db/client";
+import { sqliteContext } from "../db/context";
 import type { MailProvider, OutboundEmail } from "../mail/types";
 import { generateKey } from "../security/crypto";
 import { createAccountsRepo } from "../repos/accounts";
@@ -46,21 +47,21 @@ function email(overrides: Partial<OutboundEmail> = {}): OutboundEmail {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   handle = createDatabase(":memory:");
-  createAccountsRepo(handle.db, generateKey()).upsert({
+  await createAccountsRepo(sqliteContext(handle.db), generateKey()).upsert({
     id: ACCOUNT_ID,
     email: "owner@gmail.com",
     refreshToken: "refresh",
     scopes: "gmail.send",
   });
 
-  messages = createMessagesRepo(handle.db);
-  allowlist = createAllowlistRepo(handle.db);
-  contacts = createContactsRepo(handle.db);
-  audit = createAuditRepo(handle.db);
+  messages = createMessagesRepo(sqliteContext(handle.db));
+  allowlist = createAllowlistRepo(sqliteContext(handle.db));
+  contacts = createContactsRepo(sqliteContext(handle.db));
+  audit = createAuditRepo(sqliteContext(handle.db));
 
-  allowlist.add({ pattern: "acme.com", mode: "domain" });
+  await allowlist.add({ pattern: "acme.com", mode: "domain" });
 
   provider = {
     getProfile: vi.fn(async () => ({ email: "owner@gmail.com" })),
@@ -89,7 +90,7 @@ describe("send service — the send path", () => {
     expect(result.gmailMessageId).toBe("g-1");
     expect(provider.send).toHaveBeenCalledTimes(1);
 
-    const record = messages.findById(result.messageId);
+    const record = await messages.findById(result.messageId);
     expect(record?.status).toBe("sent");
     expect(record?.sentAt?.toISOString()).toBe(NOW.toISOString());
     expect(record?.gmailThreadId).toBe("t-1");
@@ -98,14 +99,14 @@ describe("send service — the send path", () => {
   it("audits the send without logging the body", async () => {
     await service().send(email(), { source: "composer" });
 
-    const entry = audit.recent(1)[0];
+    const [entry] = await audit.recent(1);
     expect(entry.action).toBe("message.sent");
     expect(JSON.stringify(entry.detail)).not.toContain("attached");
     expect(entry.detail).toMatchObject({ recipients: ["client@acme.com"] });
   });
 
   it("accepts a contact that is allowlisted directly", async () => {
-    contacts.upsert({
+    await contacts.upsert({
       id: "c1",
       email: "boss@elsewhere.com",
       allowlisted: true,
@@ -127,7 +128,7 @@ describe("send service — the send path", () => {
       costMicros: 450,
     });
 
-    expect(messages.findById(result.messageId)).toMatchObject({
+    expect(await messages.findById(result.messageId)).toMatchObject({
       prompt: "write a follow-up about invoice 42",
       aiModel: "gpt-5",
       costMicros: 450,
@@ -144,7 +145,7 @@ describe("send service — held messages", () => {
 
     expect(result.decision).toBe("draft");
     expect(provider.send).not.toHaveBeenCalled();
-    expect(messages.findById(result.messageId)).toMatchObject({
+    expect(await messages.findById(result.messageId)).toMatchObject({
       status: "draft",
       blockReason: "recipient_not_allowlisted",
     });
@@ -225,7 +226,7 @@ describe("send service — duplicates and failures", () => {
     expect(second.decision).toBe("block");
     expect(second.reasons.map((r) => r.code)).toContain("duplicate_send");
     expect(provider.send).toHaveBeenCalledTimes(1);
-    expect(messages.listRecent(10)).toHaveLength(1);
+    expect(await messages.listRecent(10)).toHaveLength(1);
   });
 
   it("marks the row failed and rethrows when Gmail rejects the send", async () => {
@@ -238,10 +239,10 @@ describe("send service — duplicates and failures", () => {
       /smtp timeout/,
     );
 
-    const record = messages.listRecent(1)[0];
+    const record = (await messages.listRecent(1))[0];
     expect(record.status).toBe("failed");
     expect(record.blockReason).toBe("smtp timeout");
-    expect(audit.recent(1)[0].action).toBe("message.failed");
+    expect((await audit.recent(1))[0].action).toBe("message.failed");
   });
 
   it("does not burn the idempotency key when the send failed", async () => {

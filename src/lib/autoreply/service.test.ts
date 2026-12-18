@@ -1,15 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { desc } from "drizzle-orm";
 import { createAutoReplyService } from "./service";
 import type { AppConfig } from "../config";
 import type { EmailWriter } from "../ai/writer";
 import type { InboundMessage, InboundThread, MailProvider } from "../mail/types";
 import type { SendService } from "../send/service";
 import { createDatabase, type DatabaseHandle } from "../db/client";
+import { sqliteContext } from "../db/context";
 import { createContactsRepo } from "../repos/contacts";
 import { createMessagesRepo } from "../repos/messages";
 import { createAllowlistRepo } from "../repos/allowlist-rules";
-import { auditLog as testAuditLog } from "../db/test-schema";
+import { createAuditRepo } from "../repos/audit";
 
 const config = {
   killSwitch: false,
@@ -123,42 +123,11 @@ function build(overrides: {
   writer?: EmailWriter;
   enabled?: boolean;
 } = {}) {
-  const testAudit = handle.db;
   const container = {
-    audit: {
-      record(input: { actor: string; action: string; subjectId?: string | null; detail?: Record<string, unknown> }): number {
-        const result = testAudit
-          .insert(testAuditLog)
-          .values({
-            actor: input.actor,
-            action: input.action,
-            subjectId: input.subjectId ?? null,
-            detail: JSON.stringify(input.detail ?? {}),
-            createdAt: new Date(),
-          })
-          .run();
-        return Number(result.lastInsertRowid);
-      },
-      recent(limit = 50) {
-        return testAudit
-          .select()
-          .from(testAuditLog)
-          .orderBy(desc(testAuditLog.id))
-          .limit(limit)
-          .all()
-          .map((row) => ({
-            id: row.id,
-            actor: row.actor,
-            action: row.action,
-            subjectId: row.subjectId,
-            detail: JSON.parse(row.detail),
-            createdAt: row.createdAt,
-          }));
-      },
-    },
-    contacts: createContactsRepo(handle.db),
-    messages: createMessagesRepo(handle.db),
-    allowlist: createAllowlistRepo(handle.db),
+    audit: createAuditRepo(sqliteContext(handle.db)),
+    contacts: createContactsRepo(sqliteContext(handle.db)),
+    messages: createMessagesRepo(sqliteContext(handle.db)),
+    allowlist: createAllowlistRepo(sqliteContext(handle.db)),
   };
 
   const service = createAutoReplyService({
@@ -223,7 +192,7 @@ describe("auto-reply service — watch", () => {
       }),
     ]);
     const { service, allowlist } = build({ provider });
-    allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
+    await allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
 
     const outcome = await service.watch();
 
@@ -237,7 +206,7 @@ describe("auto-reply service — watch", () => {
       thread("Can you send me the invoice by Friday?"),
     ]);
     const { service, contacts } = build({ provider });
-    contacts.upsert({
+    await contacts.upsert({
       id: "c1",
       email: "sam@acme.com",
       allowlisted: true,
@@ -254,7 +223,7 @@ describe("auto-reply service — watch", () => {
       provider,
       send: sendFake("draft"),
     });
-    allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
+    await allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
 
     const outcome = await service.watch();
 
@@ -274,7 +243,7 @@ describe("auto-reply service — watch", () => {
       },
     ]);
     const { service, allowlist } = build({ provider });
-    allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
+    await allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
 
     const outcome = await service.watch();
 
@@ -285,7 +254,7 @@ describe("auto-reply service — watch", () => {
   it("records the reason a thread was skipped", async () => {
     const provider = providerFake([thread("FYI the invoice was paid.")]);
     const { service, allowlist } = build({ provider });
-    allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
+    await allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
 
     const outcome = await service.watch();
 
@@ -307,7 +276,7 @@ describe("auto-reply service — watch", () => {
     } as unknown as MailProvider;
 
     const { service, allowlist } = build({ provider });
-    allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
+    await allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
 
     const outcome = await service.watch();
 
@@ -332,7 +301,7 @@ describe("auto-reply service — handleThread", () => {
     const w = writer();
     const send = sendFake();
     const { service, allowlist } = build({ writer: w, send });
-    allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
+    await allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
 
     await service.handleThread(thread("Can you send me the invoice?"));
 
@@ -346,7 +315,7 @@ describe("auto-reply service — handleThread", () => {
   it("marks the send with the auto-reply source", async () => {
     const send = sendFake();
     const { service, allowlist } = build({ send });
-    allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
+    await allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
 
     await service.handleThread(thread("Can you send me the invoice?"));
 
@@ -366,13 +335,13 @@ describe("auto-reply service — handleThread", () => {
 
   it("audits every classification", async () => {
     const { service, audit, allowlist } = build();
-    allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
+    await allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
 
     await service.handleThread(thread("Can you send me the invoice?"));
 
-    const entry = audit
-      .recent(10)
-      .find((e) => e.action === "autoreply.classified");
+    const entry = (await audit.recent(10)).find(
+      (e) => e.action === "autoreply.classified",
+    );
     expect(entry).toBeDefined();
     expect(entry!.detail).toMatchObject({
       kind: "needs_reply",
@@ -382,10 +351,10 @@ describe("auto-reply service — handleThread", () => {
 
   it("audits a reply that went out", async () => {
     const { service, audit, allowlist } = build();
-    allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
+    await allowlist.add({ pattern: "sam@acme.com", mode: "exact" });
 
     await service.handleThread(thread("Can you send me the invoice?"));
 
-    expect(audit.recent(5).map((e) => e.action)).toContain("autoreply.sent");
+    expect((await audit.recent(5)).map((e) => e.action)).toContain("autoreply.sent");
   });
 });

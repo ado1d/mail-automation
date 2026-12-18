@@ -18,10 +18,12 @@ let started = false;
  * Built on first use so the database is not opened at import time, which
  * would break the build.
  */
-export function getScheduler(): Scheduler {
+export async function getScheduler(): Promise<Scheduler> {
   if (!scheduler) {
     const container = getContainer();
-    const account = container.accounts.list()[0];
+    const [account] = await container.accounts.list();
+    const send = await getSendService();
+    const campaignService = await getCampaignService();
 
     scheduler = createScheduler({
       config: container.config,
@@ -29,8 +31,8 @@ export function getScheduler(): Scheduler {
       campaigns: container.campaigns,
       contacts: container.contacts,
       writer: () => getEmailWriter(),
-      send: () => getSendService(),
-      queueDue: () => getCampaignService().queueDue(),
+      send: () => send,
+      queueDue: () => campaignService.queueDue(),
       audit: container.audit,
       selfAddress: account?.email ?? "",
     });
@@ -44,12 +46,12 @@ export function getScheduler(): Scheduler {
  *
  * Calling this from several places is safe: the second call does nothing.
  */
-export function startScheduler(): void {
+export async function startScheduler(): Promise<void> {
   if (started) return;
   started = true;
 
   try {
-    getScheduler().start();
+    (await getScheduler()).start();
   } catch (error) {
     // A missing API key or an unconnected account should not take the app
     // down; the scheduler simply does not run until it is fixed.

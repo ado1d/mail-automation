@@ -38,7 +38,7 @@ export default function LogsPage() {
 async function Logs() {
   await connection();
   const { audit } = getContainer();
-  const records = audit.recent(200);
+  const records = await audit.recent(200);
 
   const totalCost = records.reduce((sum, record) => {
     const cost = record.detail.costMicros;

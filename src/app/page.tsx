@@ -88,7 +88,7 @@ function StatusSkeleton() {
 async function Status() {
   await connection();
   const { accounts, config } = getContainer();
-  const connected = accounts.list();
+  const connected = await accounts.list();
   const active = connected.filter((account) => account.status === "connected");
 
   return (

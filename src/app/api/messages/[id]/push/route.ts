@@ -24,7 +24,7 @@ export async function POST(
     if (!limit.allowed) return rateLimitResponse(limit);
 
     const { id } = await context.params;
-    const result = await getDraftsService().pushToGmail(id);
+    const result = await (await getDraftsService()).pushToGmail(id);
 
     return Response.json({ messageId: id, gmailDraftId: result.gmailDraftId });
   } catch (error) {

@@ -21,7 +21,7 @@ const RECONNECT_MESSAGE = "Reconnect Gmail in Settings, then try again.";
 export async function getMailStatus(
   container: Container,
 ): Promise<MailStatus> {
-  const accounts = container.accounts.list();
+  const accounts = await container.accounts.list();
 
   if (accounts.length === 0) {
     return { connected: false, needsReconnect: false, email: null, error: null };
@@ -39,11 +39,11 @@ export async function getMailStatus(
   }
 
   try {
-    const profile = await getMailProvider(container).getProfile();
+    const profile = await (await getMailProvider(container)).getProfile();
     return { connected: true, needsReconnect: false, email: profile.email, error: null };
   } catch (error) {
     if (error instanceof MailAuthError) {
-      container.accounts.markRevoked(account.id);
+      await container.accounts.markRevoked(account.id);
       return {
         connected: false,
         needsReconnect: true,

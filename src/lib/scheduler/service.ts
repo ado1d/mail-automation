@@ -39,7 +39,7 @@ export interface SchedulerDeps {
    * Called at the top of every tick: a campaign step becomes work only once
    * somebody queues it, and the tick is the thing that runs.
    */
-  queueDue?: () => number;
+  queueDue?: () => number | Promise<number>;
   audit: AuditRepo;
   /** The address the daily digest goes to. */
   selfAddress: string;
@@ -68,29 +68,29 @@ export function createScheduler(deps: SchedulerDeps) {
     const outcome: TickOutcome = { ran: 0, failed: 0, skipped: 0 };
 
     // A job left running by a process that died goes back in the queue.
-    deps.jobs.recoverStale();
+    await deps.jobs.recoverStale();
 
     // Enrolments that are due become jobs before the queue is read, so a
     // campaign step is never left waiting for someone to queue it by hand.
-    deps.queueDue?.();
+    await deps.queueDue?.();
 
-    const due = deps.jobs.due(now(), 50);
+    const due = await deps.jobs.due(now(), 50);
 
     for (const job of due) {
-      if (!deps.jobs.markRunning(job.id)) {
+      if (!(await deps.jobs.markRunning(job.id))) {
         outcome.skipped += 1;
         continue;
       }
 
       try {
         await runJob(job.kind, job.payload);
-        deps.jobs.markDone(job.id);
+        await deps.jobs.markDone(job.id);
         outcome.ran += 1;
       } catch (error) {
         const reason = error instanceof Error ? error.message : "unknown error";
         logger.warn("job failed", { id: job.id, kind: job.kind, reason });
-        deps.jobs.markFailed(job.id, reason);
-        deps.audit.record({
+        await deps.jobs.markFailed(job.id, reason);
+        await deps.audit.record({
           actor: "system",
           action: "job.failed",
           subjectId: job.id,
@@ -135,23 +135,25 @@ export function createScheduler(deps: SchedulerDeps) {
       throw new Error("a campaign step job needs a campaign and a contact");
     }
 
-    const campaign = deps.campaigns.get(campaignId);
+    const campaign = await deps.campaigns.get(campaignId);
     if (!campaign) throw new Error(`no such campaign: ${campaignId}`);
     if (campaign.status !== "active") {
       throw new Error(`campaign ${campaign.name} is ${campaign.status}`);
     }
 
-    const enrollment = deps.campaigns.enrollment(campaignId, contactId);
+    const enrollment = await deps.campaigns.enrollment(campaignId, contactId);
     if (!enrollment) throw new Error("the contact is not enrolled");
     if (enrollment.state === "unsubscribed") {
       logger.info("skipping an unsubscribed contact", { campaignId, contactId });
       return;
     }
 
-    const contact = deps.contacts.list().find((c) => c.id === contactId);
+    const contact = (await deps.contacts.list()).find(
+      (c) => c.id === contactId,
+    );
     if (!contact) throw new Error(`no such contact: ${contactId}`);
 
-    const steps = deps.campaigns.steps(campaignId);
+    const steps = await deps.campaigns.steps(campaignId);
     if (steps.length === 0) throw new Error("the campaign has no steps");
 
     const [step] = steps;
@@ -180,10 +182,10 @@ export function createScheduler(deps: SchedulerDeps) {
       costMicros: draft.costMicros,
     });
 
-    const next = deps.campaigns.nextStep(campaignId, step.stepNo);
-    deps.campaigns.advance(campaignId, contactId, next, now());
+    const next = await deps.campaigns.nextStep(campaignId, step.stepNo);
+    await deps.campaigns.advance(campaignId, contactId, next, now());
 
-    deps.audit.record({
+    await deps.audit.record({
       actor: "system",
       action: "campaign.step.sent",
       subjectId: result.messageId,
@@ -225,7 +227,7 @@ export function createScheduler(deps: SchedulerDeps) {
       costMicros: draft.costMicros,
     });
 
-    deps.audit.record({
+    await deps.audit.record({
       actor: "system",
       action: "digest.sent",
       subjectId: result.messageId,

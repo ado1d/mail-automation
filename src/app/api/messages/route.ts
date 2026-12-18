@@ -54,14 +54,14 @@ export async function GET(request: Request): Promise<Response> {
         );
       }
 
-      const records = messages.listByStatus(
+      const records = await messages.listByStatus(
         statusParam as MessageStatus,
         limitSize,
       );
       return Response.json({ messages: records.map(toSummary) });
     }
 
-    const records = messages.listRecent(limitSize);
+    const records = await messages.listRecent(limitSize);
     return Response.json({ messages: records.map(toSummary) });
   } catch (error) {
     return handleRouteError(error, "listing messages failed");

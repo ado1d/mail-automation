@@ -26,7 +26,7 @@ export async function POST(
     if (!limit.allowed) return rateLimitResponse(limit);
 
     const { id } = await context.params;
-    const result = await getDraftsService().approve(id);
+    const result = await (await getDraftsService()).approve(id);
 
     return Response.json({
       messageId: result.messageId,

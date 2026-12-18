@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
-import type { Db } from "../db/client";
+import type { RepoContext } from "../db/context";
+import { all, run, queryDb } from "../db/context";
 import { jobs, type Job } from "../db/schema";
 
 export type JobStatus = Job["status"];
@@ -31,57 +32,72 @@ export interface JobRecord {
  * marks it `done` afterwards. A process that dies mid-job leaves the row in
  * `running`, and `recoverStale` puts it back in the queue.
  */
-export function createJobsRepo(db: Db) {
+export function createJobsRepo(ctx: RepoContext) {
+  const db = queryDb(ctx);
+  const jobs = ctx.schema.jobs;
+
   return {
-    enqueue(input: JobInput): string {
+    async enqueue(input: JobInput): Promise<string> {
       const now = new Date();
 
-      const [row] = db
-        .insert(jobs)
-        .values({
-          id: input.id,
-          kind: input.kind,
-          payload: JSON.stringify(input.payload ?? {}),
-          runAt: input.runAt ?? now,
-          attempts: 0,
-          status: "pending",
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoUpdate({
-          target: jobs.id,
-          set: {
+      const rows = await all<{ id: string }>(
+        ctx,
+        db
+          .insert(jobs)
+          .values({
+            id: input.id,
+            kind: input.kind,
             payload: JSON.stringify(input.payload ?? {}),
             runAt: input.runAt ?? now,
+            attempts: 0,
             status: "pending",
+            createdAt: now,
             updatedAt: now,
-          },
-        })
-        .returning({ id: jobs.id })
-        .all();
+          })
+          .onConflictDoUpdate({
+            target: jobs.id,
+            set: {
+              payload: JSON.stringify(input.payload ?? {}),
+              runAt: input.runAt ?? now,
+              status: "pending",
+              updatedAt: now,
+            },
+          })
+          .returning({ id: jobs.id }),
+      );
 
-      return row.id;
+      return rows[0]?.id;
     },
 
     /** Jobs whose time has come, oldest first. */
-    due(now: Date, limit = 25): JobRecord[] {
-      return db
-        .select()
-        .from(jobs)
-        .where(and(eq(jobs.status, "pending"), lte(jobs.runAt, now)))
-        .orderBy(asc(jobs.runAt), asc(jobs.id))
-        .limit(limit)
-        .all()
-        .map(toRecord);
+    async due(now: Date, limit = 25): Promise<JobRecord[]> {
+      const rows = await all<typeof jobs.$inferSelect>(
+        ctx,
+        db
+          .select()
+          .from(jobs)
+          .where(and(eq(jobs.status, "pending"), lte(jobs.runAt, now)))
+          .orderBy(asc(jobs.runAt), asc(jobs.id))
+          .limit(limit),
+      );
+      return rows.map(toRecord);
     },
 
-    get(id: string): JobRecord | null {
-      const row = db.select().from(jobs).where(eq(jobs.id, id)).get();
+    async get(id: string): Promise<JobRecord | null> {
+      const rows = await all<typeof jobs.$inferSelect>(
+        ctx,
+        db.select().from(jobs).where(eq(jobs.id, id)),
+      );
+      const row = rows[0];
       return row ? toRecord(row) : null;
     },
 
-    list(limit = 100): JobRecord[] {
-      return db.select().from(jobs).orderBy(asc(jobs.runAt)).limit(limit).all().map(toRecord);
+    async list(limit = 100): Promise<JobRecord[]> {
+      const rows = await all<typeof jobs.$inferSelect>(
+        ctx,
+        db.select().from(jobs).orderBy(asc(jobs.runAt)).limit(limit),
+      );
+      return rows.map(toRecord);
     },
 
     /**
@@ -90,68 +106,75 @@ export function createJobsRepo(db: Db) {
      * The update is conditional on the job still being pending, so two
      * schedulers cannot both take the same one.
      */
-    markRunning(id: string): boolean {
-      const result = db
-        .update(jobs)
-        .set({ status: "running", attempts: sql`${jobs.attempts} + 1`, updatedAt: new Date() })
-        .where(and(eq(jobs.id, id), eq(jobs.status, "pending")))
-        .run();
+    async markRunning(id: string): Promise<boolean> {
+      const result = await run(
+        ctx,
+        db
+          .update(jobs)
+          .set({ status: "running", attempts: sql`${jobs.attempts} + 1`, updatedAt: new Date() })
+          .where(and(eq(jobs.id, id), eq(jobs.status, "pending"))),
+      );
 
       return result.changes > 0;
     },
 
-    markDone(id: string): void {
-      db.update(jobs)
-        .set({ status: "done", lastError: null, updatedAt: new Date() })
-        .where(eq(jobs.id, id))
-        .run();
+    async markDone(id: string): Promise<void> {
+      await run(
+        ctx,
+        db.update(jobs)
+          .set({ status: "done", lastError: null, updatedAt: new Date() })
+          .where(eq(jobs.id, id)),
+      );
     },
 
     /**
      * Records a failure. A job that has been tried too many times is parked
      * as `failed` rather than retried forever.
      */
-    markFailed(id: string, reason: string, maxAttempts = 3): void {
-      const job = this.get(id);
+    async markFailed(id: string, reason: string, maxAttempts = 3): Promise<void> {
+      const job = await this.get(id);
       if (!job) return;
 
       const exhausted = job.attempts >= maxAttempts;
 
-      db.update(jobs)
-        .set({
-          status: exhausted ? "failed" : "pending",
-          lastError: reason,
-          // A retry waits a minute, so a broken job cannot spin the queue.
-          runAt: exhausted ? job.runAt : new Date(Date.now() + 60_000),
-          updatedAt: new Date(),
-        })
-        .where(eq(jobs.id, id))
-        .run();
+      await run(
+        ctx,
+        db.update(jobs)
+          .set({
+            status: exhausted ? "failed" : "pending",
+            lastError: reason,
+            // A retry waits a minute, so a broken job cannot spin the queue.
+            runAt: exhausted ? job.runAt : new Date(Date.now() + 60_000),
+            updatedAt: new Date(),
+          })
+          .where(eq(jobs.id, id)),
+      );
     },
 
     /** Puts jobs left `running` by a dead process back in the queue. */
-    recoverStale(): number {
-      const result = db
-        .update(jobs)
-        .set({ status: "pending", updatedAt: new Date() })
-        .where(eq(jobs.status, "running"))
-        .run();
+    async recoverStale(): Promise<number> {
+      const result = await run(
+        ctx,
+        db.update(jobs)
+          .set({ status: "pending", updatedAt: new Date() })
+          .where(eq(jobs.status, "running")),
+      );
 
       return result.changes;
     },
 
-    remove(id: string): void {
-      db.delete(jobs).where(eq(jobs.id, id)).run();
+    async remove(id: string): Promise<void> {
+      await run(ctx, db.delete(jobs).where(eq(jobs.id, id)));
     },
 
-    countByStatus(status: JobStatus): number {
-      return (
-        db
-          .select({ value: sql<number>`count(*)` })
+    async countByStatus(status: JobStatus): Promise<number> {
+      const rows = await all<{ value: number }>(
+        ctx,
+        db.select({ value: sql<number>`count(*)` })
           .from(jobs)
-          .where(eq(jobs.status, status))
-          .get()!.value
+          .where(eq(jobs.status, status)),
       );
+      return Number(rows[0]?.value ?? 0);
     },
   };
 }

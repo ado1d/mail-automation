@@ -4,6 +4,7 @@ import { createOpenAiProvider } from "./ai/openai";
 import { createComposeService, type ComposeService } from "./compose/service";
 import { getConfig, type AppConfig } from "./config";
 import { createSqliteDatabase, getSyncDb, type DatabaseHandle } from "./db/client";
+import { sqliteContext } from "./db/context";
 import { createGmailClient } from "./mail/gmail-client";
 import { createGmailProvider } from "./mail/gmail";
 import type { MailProvider } from "./mail/types";
@@ -76,19 +77,19 @@ function getDbHandle(config: AppConfig): DatabaseHandle {
 
 /** Builds a container over an explicit database handle (used by tests). */
 export function createContainer(config: AppConfig, handle: DatabaseHandle): Container {
-  const db = getSyncDb(handle);
+  const ctx = sqliteContext(getSyncDb(handle));
   return {
     config,
-    accounts: createAccountsRepo(db, config.tokenKey),
-    allowlist: createAllowlistRepo(db),
-    audit: createAuditRepo(db),
-    contacts: createContactsRepo(db),
-    messages: createMessagesRepo(db),
-    drafts: createDraftsRepo(db),
-    savedPrompts: createSavedPromptsRepo(db),
-    settings: createSettingsRepo(db),
-    jobs: createJobsRepo(db),
-    campaigns: createCampaignsRepo(db),
+    accounts: createAccountsRepo(ctx, config.tokenKey),
+    allowlist: createAllowlistRepo(ctx),
+    audit: createAuditRepo(ctx),
+    contacts: createContactsRepo(ctx),
+    messages: createMessagesRepo(ctx),
+    drafts: createDraftsRepo(ctx),
+    savedPrompts: createSavedPromptsRepo(ctx),
+    settings: createSettingsRepo(ctx),
+    jobs: createJobsRepo(ctx),
+    campaigns: createCampaignsRepo(ctx),
     dbHandle: handle,
   };
 }
@@ -104,8 +105,8 @@ export function getContainer(): Container {
 }
 
 /** The account sends are attributed to. Single-account app for now. */
-export function getActiveAccount(container: Container): AccountSummary {
-  const [account] = container.accounts.list();
+export async function getActiveAccount(container: Container): Promise<AccountSummary> {
+  const [account] = await container.accounts.list();
   if (!account) {
     throw new Error(
       "No Gmail account connected. Open Settings and connect Gmail first.",
@@ -115,16 +116,16 @@ export function getActiveAccount(container: Container): AccountSummary {
 }
 
 /** The account id sends are attributed to. */
-export function getActiveAccountId(container: Container): string {
-  return getActiveAccount(container).id;
+export async function getActiveAccountId(container: Container): Promise<string> {
+  return (await getActiveAccount(container)).id;
 }
 
 /**
  * A Gmail transport bound to the connected account. Built per call rather than
  * memoised: the refresh token can change when the operator reconnects.
  */
-export function getMailProvider(container: Container): MailProvider {
-  const account = getActiveAccount(container);
+export async function getMailProvider(container: Container): Promise<MailProvider> {
+  const account = await getActiveAccount(container);
 
   if (!container.config.google.configured) {
     throw new Error(
@@ -132,12 +133,14 @@ export function getMailProvider(container: Container): MailProvider {
     );
   }
 
+  const refreshToken = await container.accounts.getRefreshToken(account.id);
+
   return createGmailProvider({
     from: account.email,
     gmail: createGmailClient({
       clientId: container.config.google.clientId,
       clientSecret: container.config.google.clientSecret,
-      refreshToken: container.accounts.getRefreshToken(account.id),
+      refreshToken,
     }),
   });
 }
@@ -204,14 +207,15 @@ export function getSettingsService(): SettingsService {
  * config can all change between requests, and a stale provider is a silent
  * failure to send.
  */
-export function getSendService(): SendService {
+export async function getSendService(): Promise<SendService> {
   const container = getContainer();
-  const accountId = getActiveAccountId(container);
+  const accountId = await getActiveAccountId(container);
+  const provider = await getMailProvider(container);
 
   return createSendService({
     config: container.config,
     accountId,
-    provider: getMailProvider(container),
+    provider,
     messages: container.messages,
     allowlist: container.allowlist,
     contacts: container.contacts,
@@ -226,14 +230,15 @@ export function getSendService(): SendService {
  * Built per call for the same reason as the send service: the account and its
  * refresh token can change between requests.
  */
-export function getDraftsService(): DraftsService {
+export async function getDraftsService(): Promise<DraftsService> {
   const container = getContainer();
-  const accountId = getActiveAccountId(container);
+  const accountId = await getActiveAccountId(container);
+  const provider = await getMailProvider(container);
 
   return createDraftsService({
     config: container.config,
     accountId,
-    provider: getMailProvider(container),
+    provider,
     messages: container.messages,
     drafts: container.drafts,
     allowlist: container.allowlist,
@@ -248,16 +253,18 @@ export function getDraftsService(): DraftsService {
  * Built per call for the same reason as the send service: the account and its
  * refresh token can change between requests.
  */
-export function getAutoReplyService(): AutoReplyService {
+export async function getAutoReplyService(): Promise<AutoReplyService> {
   const container = getContainer();
-  const accountId = getActiveAccountId(container);
+  const accountId = await getActiveAccountId(container);
+  const provider = await getMailProvider(container);
+  const send = await getSendService();
 
   return createAutoReplyService({
     config: container.config,
     accountId,
-    provider: getMailProvider(container),
+    provider,
     writer: getEmailWriter(),
-    send: getSendService(),
+    send,
     messages: container.messages,
     contacts: container.contacts,
     allowlist: container.allowlist,
@@ -272,8 +279,9 @@ export function getAutoReplyService(): AutoReplyService {
  * Built per call so the account, the token and the config can all change
  * between requests.
  */
-export function getCampaignService(): CampaignService {
+export async function getCampaignService(): Promise<CampaignService> {
   const container = getContainer();
+  const send = await getSendService();
 
   return createCampaignService({
     config: container.config,
@@ -281,7 +289,7 @@ export function getCampaignService(): CampaignService {
     contacts: container.contacts,
     jobs: container.jobs,
     writer: () => getEmailWriter(),
-    send: () => getSendService(),
+    send: () => send,
     audit: container.audit,
   });
 }

@@ -40,13 +40,13 @@ export interface ComposeServiceDeps {
 export function createComposeService(deps: ComposeServiceDeps) {
   const maxVariations = deps.maxVariations ?? 3;
 
-  function auditGeneration(
+  async function auditGeneration(
     action: "draft.generated" | "draft.refined",
     request: { prompt: string; tone?: string; length?: string },
     outcome: { model: string; costMicros: number; warnings: ContentIssue[] },
     extra: Record<string, unknown> = {},
   ) {
-    deps.audit.record({
+    await deps.audit.record({
       actor: "system",
       action,
       detail: {
@@ -78,7 +78,7 @@ export function createComposeService(deps: ComposeServiceDeps) {
           { isReply: options.isReply },
         );
       } catch (error) {
-        deps.audit.record({
+        await deps.audit.record({
           actor: "system",
           action: "draft.failed",
           detail: {
@@ -100,7 +100,7 @@ export function createComposeService(deps: ComposeServiceDeps) {
       );
       const model = results[0]?.model ?? "unknown";
 
-      auditGeneration(
+      await auditGeneration(
         "draft.generated",
         request,
         { model, costMicros: totalCostMicros, warnings: flatWarnings(drafts) },
@@ -122,7 +122,7 @@ export function createComposeService(deps: ComposeServiceDeps) {
       try {
         result = await deps.writer.refine(request);
       } catch (error) {
-        deps.audit.record({
+        await deps.audit.record({
           actor: "system",
           action: "draft.failed",
           detail: {
@@ -135,7 +135,7 @@ export function createComposeService(deps: ComposeServiceDeps) {
 
       const warnings = scanContent(result.draft);
 
-      auditGeneration(
+      await auditGeneration(
         "draft.refined",
         { prompt: request.instruction },
         { model: result.model, costMicros: result.costMicros, warnings },

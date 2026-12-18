@@ -29,7 +29,7 @@ export async function GET(
     if (!limit.allowed) return rateLimitResponse(limit);
 
     const { id } = await context.params;
-    const provider = getMailProvider(getContainer());
+    const provider = await getMailProvider(getContainer());
     const thread = await provider.getThread(id);
 
     return Response.json({ thread });

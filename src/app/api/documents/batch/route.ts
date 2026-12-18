@@ -51,7 +51,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const service = createBatchService({
       config: container.config,
-      send: getSendService(),
+      send: await getSendService(),
     });
 
     const result = await service.send({

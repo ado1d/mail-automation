@@ -57,7 +57,7 @@ export async function POST(request: Request): Promise<Response> {
     );
     if (!limit.allowed) return rateLimitResponse(limit);
 
-    const outcome = await getScheduler().tick();
+    const outcome = await (await getScheduler()).tick();
 
     return Response.json({ outcome });
   } catch (error) {

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { randomBytes } from "node:crypto";
 import { createDatabase, type DatabaseHandle } from "../db/client";
+import { sqliteContext } from "../db/context";
 import { createAccountsRepo } from "./accounts";
 
 const tokenKey = randomBytes(32).toString("base64");
@@ -10,7 +11,7 @@ let repo: ReturnType<typeof createAccountsRepo>;
 
 beforeEach(() => {
   handle = createDatabase(":memory:");
-  repo = createAccountsRepo(handle.db, tokenKey);
+  repo = createAccountsRepo(sqliteContext(handle.db), tokenKey);
 });
 
 const sample = {
@@ -21,8 +22,8 @@ const sample = {
 };
 
 describe("accounts repo", () => {
-  it("stores the refresh token sealed, never in plaintext", () => {
-    repo.upsert(sample);
+  it("stores the refresh token sealed, never in plaintext", async () => {
+    await repo.upsert(sample);
     const row = handle.raw
       .prepare("select refresh_token from accounts where id = ?")
       .get("acc-1") as { refresh_token: string };
@@ -31,33 +32,33 @@ describe("accounts repo", () => {
     expect(row.refresh_token.startsWith("v1.")).toBe(true);
   });
 
-  it("returns the decrypted refresh token", () => {
-    repo.upsert(sample);
-    expect(repo.getRefreshToken("acc-1")).toBe(sample.refreshToken);
+  it("returns the decrypted refresh token", async () => {
+    await repo.upsert(sample);
+    expect(await repo.getRefreshToken("acc-1")).toBe(sample.refreshToken);
   });
 
-  it("lists accounts without exposing tokens", () => {
-    repo.upsert(sample);
-    const [account] = repo.list();
+  it("lists accounts without exposing tokens", async () => {
+    await repo.upsert(sample);
+    const [account] = await repo.list();
     expect(account.email).toBe("owner@gmail.com");
     expect(account).not.toHaveProperty("refreshToken");
   });
 
-  it("updates an existing account on re-connect", () => {
-    repo.upsert(sample);
-    repo.upsert({ ...sample, refreshToken: "1//rotated", scopes: "gmail.send" });
+  it("updates an existing account on re-connect", async () => {
+    await repo.upsert(sample);
+    await repo.upsert({ ...sample, refreshToken: "1//rotated", scopes: "gmail.send" });
 
-    expect(repo.getRefreshToken("acc-1")).toBe("1//rotated");
-    expect(repo.list()).toHaveLength(1);
+    expect(await repo.getRefreshToken("acc-1")).toBe("1//rotated");
+    expect(await repo.list()).toHaveLength(1);
   });
 
-  it("marks an account revoked", () => {
-    repo.upsert(sample);
-    repo.markRevoked("acc-1");
-    expect(repo.list()[0].status).toBe("revoked");
+  it("marks an account revoked", async () => {
+    await repo.upsert(sample);
+    await repo.markRevoked("acc-1");
+    expect((await repo.list())[0].status).toBe("revoked");
   });
 
-  it("throws a clear error when the account is missing", () => {
-    expect(() => repo.getRefreshToken("nope")).toThrow(/not found/i);
+  it("throws a clear error when the account is missing", async () => {
+    await expect(repo.getRefreshToken("nope")).rejects.toThrow(/not found/i);
   });
 });

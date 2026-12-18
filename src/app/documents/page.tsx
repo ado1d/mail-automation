@@ -33,10 +33,10 @@ export default function DocumentsPage() {
 
 async function DocumentsData() {
   await connection();
-  const { accounts } = getContainer();
-  const connected = accounts
-    .list()
-    .some((account) => account.status === "connected");
+  const accounts = await getContainer().accounts.list();
+  const connected = accounts.some(
+    (account) => account.status === "connected",
+  );
 
   return <Documents connected={connected} />;
 }

@@ -40,7 +40,7 @@ export async function POST(request: Request): Promise<Response> {
       attachments: decodeAttachments(body.attachments),
     });
 
-    const result = await getSendService().send(email, {
+    const result = await (await getSendService()).send(email, {
       source: body.source ?? "composer",
       confirmed: body.confirmed,
       prompt: body.prompt ?? null,

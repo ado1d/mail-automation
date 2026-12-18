@@ -33,7 +33,7 @@ export async function POST(request: Request): Promise<Response> {
     const body = watchSchema.safeParse(await readJson(request).catch(() => ({})));
     const { maxResults } = body.success ? body.data : {};
 
-    const outcome = await getAutoReplyService().watch({ maxResults });
+    const outcome = await (await getAutoReplyService()).watch({ maxResults });
 
     return Response.json(outcome);
   } catch (error) {

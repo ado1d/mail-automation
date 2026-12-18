@@ -1,5 +1,6 @@
 import { and, asc, eq, lte, sql } from "drizzle-orm";
-import type { Db } from "../db/client";
+import type { RepoContext } from "../db/context";
+import { all, run, queryDb } from "../db/context";
 import {
   campaigns,
   campaignSteps,
@@ -60,110 +61,57 @@ export interface StepInput {
  * one question — "who is due?" — rather than working out the drip schedule
  * on every tick.
  */
-export function createCampaignsRepo(db: Db) {
-  return {
-    create(input: CampaignInput): string {
-      const name = input.name.trim();
-      if (!name) throw new Error("a campaign needs a name");
+export function createCampaignsRepo(ctx: RepoContext) {
+  const db = queryDb(ctx);
+  const campaigns = ctx.schema.campaigns;
+  const campaignSteps = ctx.schema.campaignSteps;
+  const enrollments = ctx.schema.enrollments;
 
-      const now = new Date();
+  async function get(id: string): Promise<CampaignRecord | null> {
+    const rows = await all<typeof campaigns.$inferSelect>(
+      ctx,
+      db.select().from(campaigns).where(eq(campaigns.id, id)),
+    );
+    const row = rows[0];
+    return row ? toCampaign(row) : null;
+  }
 
-      // The lookup is case-insensitive, so the conflict has to be too:
-      // otherwise "October" and "october" would be two campaigns.
-      const existing = db
-        .select({ id: campaigns.id })
-        .from(campaigns)
-        .where(sql`lower(${campaigns.name}) = lower(${name})`)
-        .get();
-
-      if (existing) {
-        db.update(campaigns)
-          .set({ scheduleCron: input.scheduleCron ?? null, updatedAt: now })
-          .where(eq(campaigns.id, existing.id))
-          .run();
-
-        return existing.id;
-      }
-
-      db.insert(campaigns)
-        .values({
-          id: input.id,
-          name,
-          status: "active",
-          scheduleCron: input.scheduleCron ?? null,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
-
-      return input.id;
-    },
-
-    get(id: string): CampaignRecord | null {
-      const row = db.select().from(campaigns).where(eq(campaigns.id, id)).get();
-      return row ? toCampaign(row) : null;
-    },
-
-    findByName(name: string): CampaignRecord | null {
-      const row = db
+  async function findByName(name: string): Promise<CampaignRecord | null> {
+    const rows = await all<typeof campaigns.$inferSelect>(
+      ctx,
+      db
         .select()
         .from(campaigns)
-        .where(sql`lower(${campaigns.name}) = lower(${name.trim()})`)
-        .get();
-      return row ? toCampaign(row) : null;
-    },
+        .where(sql`lower(${campaigns.name}) = lower(${name.trim()})`),
+    );
+    const row = rows[0];
+    return row ? toCampaign(row) : null;
+  }
 
-    list(): CampaignRecord[] {
-      return db.select().from(campaigns).orderBy(asc(campaigns.name)).all().map(toCampaign);
-    },
+  async function list(): Promise<CampaignRecord[]> {
+    const rows = await all<typeof campaigns.$inferSelect>(
+      ctx,
+      db.select().from(campaigns).orderBy(asc(campaigns.name)),
+    );
+    return rows.map(toCampaign);
+  }
 
-    setStatus(id: string, status: CampaignStatus): void {
-      db.update(campaigns)
-        .set({ status, updatedAt: new Date() })
-        .where(eq(campaigns.id, id))
-        .run();
-    },
-
-    remove(id: string): void {
-      db.delete(campaigns).where(eq(campaigns.id, id)).run();
-    },
-
-    addStep(input: StepInput): string {
-      const template = input.template.trim();
-      if (!template) throw new Error("a campaign step needs a template");
-
-      const now = new Date();
-
-      db.insert(campaignSteps)
-        .values({
-          id: input.id,
-          campaignId: input.campaignId,
-          stepNo: input.stepNo,
-          delayHours: input.delayHours ?? 0,
-          template,
-          createdAt: now,
-        })
-        .onConflictDoUpdate({
-          target: [campaignSteps.campaignId, campaignSteps.stepNo],
-          set: { delayHours: input.delayHours ?? 0, template },
-        })
-        .run();
-
-      return input.id;
-    },
-
-    steps(campaignId: string): CampaignStepRecord[] {
-      return db
+  async function steps(campaignId: string): Promise<CampaignStepRecord[]> {
+    const rows = await all<typeof campaignSteps.$inferSelect>(
+      ctx,
+      db
         .select()
         .from(campaignSteps)
         .where(eq(campaignSteps.campaignId, campaignId))
-        .orderBy(asc(campaignSteps.stepNo))
-        .all()
-        .map(toStep);
-    },
+        .orderBy(asc(campaignSteps.stepNo)),
+    );
+    return rows.map(toStep);
+  }
 
-    step(campaignId: string, stepNo: number): CampaignStepRecord | null {
-      const row = db
+  async function step(campaignId: string, stepNo: number): Promise<CampaignStepRecord | null> {
+    const rows = await all<typeof campaignSteps.$inferSelect>(
+      ctx,
+      db
         .select()
         .from(campaignSteps)
         .where(
@@ -171,14 +119,20 @@ export function createCampaignsRepo(db: Db) {
             eq(campaignSteps.campaignId, campaignId),
             eq(campaignSteps.stepNo, stepNo),
           ),
-        )
-        .get();
-      return row ? toStep(row) : null;
-    },
+        ),
+    );
+    const row = rows[0];
+    return row ? toStep(row) : null;
+  }
 
-    /** The step after the given one, or null when the campaign is over. */
-    nextStep(campaignId: string, stepNo: number): CampaignStepRecord | null {
-      const row = db
+  /** The step after the given one, or null when the campaign is over. */
+  async function nextStep(
+    campaignId: string,
+    stepNo: number,
+  ): Promise<CampaignStepRecord | null> {
+    const rows = await all<typeof campaignSteps.$inferSelect>(
+      ctx,
+      db
         .select()
         .from(campaignSteps)
         .where(
@@ -187,67 +141,19 @@ export function createCampaignsRepo(db: Db) {
             sql`${campaignSteps.stepNo} > ${stepNo}`,
           ),
         )
-        .orderBy(asc(campaignSteps.stepNo))
-        .get();
-      return row ? toStep(row) : null;
-    },
+        .orderBy(asc(campaignSteps.stepNo)),
+    );
+    const row = rows[0];
+    return row ? toStep(row) : null;
+  }
 
-    /** Enrols a contact, or returns the existing enrolment. */
-    enroll(input: {
-      id: string;
-      campaignId: string;
-      contactId: string;
-      nextRunAt?: Date;
-    }): string {
-      const now = new Date();
-
-      db.insert(enrollments)
-        .values({
-          id: input.id,
-          campaignId: input.campaignId,
-          contactId: input.contactId,
-          nextRunAt: input.nextRunAt ?? now,
-          state: "active",
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoUpdate({
-          target: [enrollments.campaignId, enrollments.contactId],
-          set: { state: "active", updatedAt: now },
-        })
-        .run();
-
-      const row = db
-        .select({ id: enrollments.id })
-        .from(enrollments)
-        .where(
-          and(
-            eq(enrollments.campaignId, input.campaignId),
-            eq(enrollments.contactId, input.contactId),
-          ),
-        )
-        .get();
-
-      return row!.id;
-    },
-
-    /** Enrolments whose next step is due. */
-    due(now: Date, limit = 50): EnrollmentRecord[] {
-      return db
-        .select()
-        .from(enrollments)
-        .where(and(eq(enrollments.state, "active"), lte(enrollments.nextRunAt, now)))
-        .orderBy(asc(enrollments.nextRunAt))
-        .limit(limit)
-        .all()
-        .map(toEnrollment);
-    },
-
-    enrollment(
-      campaignId: string,
-      contactId: string,
-    ): EnrollmentRecord | null {
-      const row = db
+  async function enrollment(
+    campaignId: string,
+    contactId: string,
+  ): Promise<EnrollmentRecord | null> {
+    const rows = await all<typeof enrollments.$inferSelect>(
+      ctx,
+      db
         .select()
         .from(enrollments)
         .where(
@@ -255,20 +161,167 @@ export function createCampaignsRepo(db: Db) {
             eq(enrollments.campaignId, campaignId),
             eq(enrollments.contactId, contactId),
           ),
-        )
-        .get();
-      return row ? toEnrollment(row) : null;
-    },
+        ),
+    );
+    const row = rows[0];
+    return row ? toEnrollment(row) : null;
+  }
 
-    enrollments(campaignId: string): EnrollmentRecord[] {
-      return db
+  async function enrollmentsFor(campaignId: string): Promise<EnrollmentRecord[]> {
+    const rows = await all<typeof enrollments.$inferSelect>(
+      ctx,
+      db
         .select()
         .from(enrollments)
         .where(eq(enrollments.campaignId, campaignId))
-        .orderBy(asc(enrollments.createdAt))
-        .all()
-        .map(toEnrollment);
+        .orderBy(asc(enrollments.createdAt)),
+    );
+    return rows.map(toEnrollment);
+  }
+
+  /** Enrolments whose next step is due. */
+  async function due(now: Date, limit = 50): Promise<EnrollmentRecord[]> {
+    const rows = await all<typeof enrollments.$inferSelect>(
+      ctx,
+      db
+        .select()
+        .from(enrollments)
+        .where(and(eq(enrollments.state, "active"), lte(enrollments.nextRunAt, now)))
+        .orderBy(asc(enrollments.nextRunAt))
+        .limit(limit),
+    );
+    return rows.map(toEnrollment);
+  }
+
+  return {
+    async create(input: CampaignInput): Promise<string> {
+      const name = input.name.trim();
+      if (!name) throw new Error("a campaign needs a name");
+
+      const now = new Date();
+
+      // The lookup is case-insensitive, so the conflict has to be too:
+      // otherwise "October" and "october" would be two campaigns.
+      const existing = await findByName(name);
+
+      if (existing) {
+        await run(
+          ctx,
+          db.update(campaigns)
+            .set({ scheduleCron: input.scheduleCron ?? null, updatedAt: now })
+            .where(eq(campaigns.id, existing.id)),
+        );
+        return existing.id;
+      }
+
+      await run(
+        ctx,
+        db.insert(campaigns).values({
+          id: input.id,
+          name,
+          status: "active",
+          scheduleCron: input.scheduleCron ?? null,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+
+      return input.id;
     },
+
+    get,
+    findByName,
+    list,
+
+    async setStatus(id: string, status: CampaignStatus): Promise<void> {
+      await run(
+        ctx,
+        db.update(campaigns)
+          .set({ status, updatedAt: new Date() })
+          .where(eq(campaigns.id, id)),
+      );
+    },
+
+    async remove(id: string): Promise<void> {
+      await run(ctx, db.delete(campaigns).where(eq(campaigns.id, id)));
+    },
+
+    async addStep(input: StepInput): Promise<string> {
+      const template = input.template.trim();
+      if (!template) throw new Error("a campaign step needs a template");
+
+      const now = new Date();
+
+      await run(
+        ctx,
+        db.insert(campaignSteps)
+          .values({
+            id: input.id,
+            campaignId: input.campaignId,
+            stepNo: input.stepNo,
+            delayHours: input.delayHours ?? 0,
+            template,
+            createdAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [campaignSteps.campaignId, campaignSteps.stepNo],
+            set: { delayHours: input.delayHours ?? 0, template },
+          }),
+      );
+
+      return input.id;
+    },
+
+    steps,
+    step,
+    nextStep,
+    enrollment,
+    enrollments: enrollmentsFor,
+
+    /** Enrols a contact, or returns the existing enrolment. */
+    async enroll(input: {
+      id: string;
+      campaignId: string;
+      contactId: string;
+      nextRunAt?: Date;
+    }): Promise<string> {
+      const now = new Date();
+
+      await run(
+        ctx,
+        db.insert(enrollments)
+          .values({
+            id: input.id,
+            campaignId: input.campaignId,
+            contactId: input.contactId,
+            nextRunAt: input.nextRunAt ?? now,
+            state: "active",
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [enrollments.campaignId, enrollments.contactId],
+            set: { state: "active", updatedAt: now },
+          }),
+      );
+
+      const rows = await all<{ id: string }>(
+        ctx,
+        db
+          .select({ id: enrollments.id })
+          .from(enrollments)
+          .where(
+            and(
+              eq(enrollments.campaignId, input.campaignId),
+              eq(enrollments.contactId, input.contactId),
+            ),
+          ),
+      );
+
+      return rows[0]?.id;
+    },
+
+    due,
 
     /**
      * Moves an enrolment on to its next step, or completes it.
@@ -276,50 +329,54 @@ export function createCampaignsRepo(db: Db) {
      * An unsubscribed contact stays unsubscribed. A later step must not
      * bring someone back into the drip after they asked to leave it.
      */
-    advance(
+    async advance(
       campaignId: string,
       contactId: string,
       next: { stepNo: number; delayHours: number } | null,
       at = new Date(),
-    ): void {
-      const enrollment = this.enrollment(campaignId, contactId);
-      if (!enrollment || enrollment.state === "unsubscribed") return;
+    ): Promise<void> {
+      const record = await enrollment(campaignId, contactId);
+      if (!record || record.state === "unsubscribed") return;
 
       const nextRunAt = next
         ? new Date(at.getTime() + next.delayHours * 60 * 60 * 1000)
         : at;
 
-      db.update(enrollments)
-        .set({
-          nextRunAt,
-          state: next ? "active" : "completed",
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(enrollments.campaignId, campaignId),
-            eq(enrollments.contactId, contactId),
+      await run(
+        ctx,
+        db.update(enrollments)
+          .set({
+            nextRunAt,
+            state: next ? "active" : "completed",
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(enrollments.campaignId, campaignId),
+              eq(enrollments.contactId, contactId),
+            ),
           ),
-        )
-        .run();
+      );
     },
 
     /** Stops sending to someone. A later step cannot bring them back. */
-    unsubscribe(campaignId: string, contactId: string): void {
-      db.update(enrollments)
-        .set({ state: "unsubscribed", updatedAt: new Date() })
-        .where(
-          and(
-            eq(enrollments.campaignId, campaignId),
-            eq(enrollments.contactId, contactId),
+    async unsubscribe(campaignId: string, contactId: string): Promise<void> {
+      await run(
+        ctx,
+        db.update(enrollments)
+          .set({ state: "unsubscribed", updatedAt: new Date() })
+          .where(
+            and(
+              eq(enrollments.campaignId, campaignId),
+              eq(enrollments.contactId, contactId),
+            ),
           ),
-        )
-        .run();
+      );
     },
 
     /** True when the contact asked to stop. */
-    isUnsubscribed(campaignId: string, contactId: string): boolean {
-      const record = this.enrollment(campaignId, contactId);
+    async isUnsubscribed(campaignId: string, contactId: string): Promise<boolean> {
+      const record = await enrollment(campaignId, contactId);
       return record?.state === "unsubscribed";
     },
   };

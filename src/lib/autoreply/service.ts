@@ -24,10 +24,10 @@ export interface AutoReplyDeps {
   send: SendService;
   messages: MessagesRepo;
   contacts: ContactsRepo;
-  allowlist: { activeRules(): AllowRule[] };
+  allowlist: { activeRules(): Promise<AllowRule[]> };
   audit: AuditRepo;
   /** Runtime overrides for the switch and the confidence threshold. */
-  settings?: { get(): AppSettings };
+  settings?: { get(): Promise<AppSettings> };
   now?: () => Date;
 }
 
@@ -60,12 +60,12 @@ export function createAutoReplyService(deps: AutoReplyDeps) {
   const now = deps.now ?? (() => new Date());
 
   /** The saved settings win over the environment defaults. */
-  function runtime(): Pick<
+  async function runtime(): Promise<Pick<
     AppSettings,
     "autoReplyEnabled" | "autoReplyMinConfidence"
-  > {
+  >> {
     if (deps.settings) {
-      const saved = deps.settings.get();
+      const saved = await deps.settings.get();
       return {
         autoReplyEnabled: saved.autoReplyEnabled,
         autoReplyMinConfidence: saved.autoReplyMinConfidence,
@@ -78,12 +78,11 @@ export function createAutoReplyService(deps: AutoReplyDeps) {
     };
   }
 
-  function allowRules(): AllowRule[] {
+  async function allowRules(): Promise<AllowRule[]> {
+    const contacts = await deps.contacts.list({ allowlistedOnly: true });
     return [
-      ...deps.allowlist.activeRules(),
-      ...deps.contacts
-        .list({ allowlistedOnly: true })
-        .map((contact) => ({ pattern: contact.email, mode: "exact" as const })),
+      ...(await deps.allowlist.activeRules()),
+      ...contacts.map((contact) => ({ pattern: contact.email, mode: "exact" as const })),
     ];
   }
 
@@ -101,7 +100,7 @@ export function createAutoReplyService(deps: AutoReplyDeps) {
     const classification = classifyThread(thread);
 
     const threadReplies = thread.id
-      ? deps.messages.countSentInThreadSince(
+      ? await deps.messages.countSentInThreadSince(
           deps.accountId,
           thread.id,
           startOfLocalDay(now()),
@@ -110,13 +109,13 @@ export function createAutoReplyService(deps: AutoReplyDeps) {
 
     const verdict = canAutoSend({
       classification,
-      senderAllowed: isAllowlisted(sender, allowRules()),
-      minConfidence: runtime().autoReplyMinConfidence,
+      senderAllowed: isAllowlisted(sender, await allowRules()),
+      minConfidence: (await runtime()).autoReplyMinConfidence,
       threadReplies,
       threadCap: deps.config.limits.autoRepliesPerThread,
     });
 
-    deps.audit.record({
+    await deps.audit.record({
       actor: "system",
       action: "autoreply.classified",
       subjectId: thread.id || null,
@@ -188,7 +187,7 @@ export function createAutoReplyService(deps: AutoReplyDeps) {
         skipped: [],
       };
 
-      if (!runtime().autoReplyEnabled) {
+      if (!(await runtime()).autoReplyEnabled) {
         outcome.skipped.push({
           threadId: "",
           reason: "Auto-reply is switched off.",

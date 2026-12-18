@@ -75,16 +75,20 @@ export function createSendService(deps: SendServiceDeps) {
         ...(email.bcc ?? []),
       ]);
 
+      const allowlistedContacts = await deps.contacts.list({
+        allowlistedOnly: true,
+      });
       const allowRules = [
-        ...deps.allowlist.activeRules(),
-        ...deps.contacts
-          .list({ allowlistedOnly: true })
-          .map((contact) => ({ pattern: contact.email, mode: "exact" as const })),
+        ...(await deps.allowlist.activeRules()),
+        ...allowlistedContacts.map((contact) => ({
+          pattern: contact.email,
+          mode: "exact" as const,
+        })),
       ];
 
       const sentToRecipientToday: Record<string, number> = {};
       for (const address of valid) {
-        sentToRecipientToday[address] = deps.messages.countSentToRecipientSince(
+        sentToRecipientToday[address] = await deps.messages.countSentToRecipientSince(
           deps.accountId,
           address,
           since,
@@ -93,7 +97,7 @@ export function createSendService(deps: SendServiceDeps) {
 
       const threadReplies =
         meta.source === "autoreply" && email.threadId
-          ? deps.messages.countSentInThreadSince(
+          ? await deps.messages.countSentInThreadSince(
               deps.accountId,
               email.threadId,
               since,
@@ -108,9 +112,9 @@ export function createSendService(deps: SendServiceDeps) {
           dailyCap: deps.config.limits.dailyEmails,
           perRecipientCap: deps.config.limits.perRecipientPerDay,
           allowlist: allowRules,
-          sentToday: deps.messages.countSentSince(deps.accountId, since),
+          sentToday: await deps.messages.countSentSince(deps.accountId, since),
           sentToRecipientToday,
-          usedIdempotencyKeys: deps.messages.sentKeysSince(deps.accountId, since),
+          usedIdempotencyKeys: await deps.messages.sentKeysSince(deps.accountId, since),
           autoReplyThreadCap: deps.config.limits.autoRepliesPerThread,
           threadReplies,
           campaignSendsThisRun: meta.campaignSendsThisRun,
@@ -141,7 +145,7 @@ export function createSendService(deps: SendServiceDeps) {
       };
 
       if (verdict.decision === "block") {
-        const messageId = deps.messages.upsert({
+        const messageId = await deps.messages.upsert({
           ...base,
           status: "blocked",
           blockReason: reasonCodes.join(","),
@@ -152,7 +156,7 @@ export function createSendService(deps: SendServiceDeps) {
           source: meta.source,
           recipients: verdict.recipients,
         });
-        deps.audit.record({
+        await deps.audit.record({
           actor: "system",
           action: "message.blocked",
           subjectId: messageId,
@@ -167,19 +171,19 @@ export function createSendService(deps: SendServiceDeps) {
       }
 
       if (verdict.decision === "draft") {
-        const messageId = deps.messages.upsert({
+        const messageId = await deps.messages.upsert({
           ...base,
           status: "draft",
           blockReason: reasonCodes.join(","),
         });
-        deps.audit.record({
+        await deps.audit.record({
           actor: "system",
           action: "message.drafted",
           subjectId: messageId,
           detail: { reasons: reasonCodes, recipients: verdict.recipients },
         });
         // Put it in the review queue so the drafts screen can show it.
-        deps.drafts?.upsert({
+        await deps.drafts?.upsert({
           id: randomUUID(),
           messageId,
           reasonBlocked: reasonCodes.join(","),
@@ -199,7 +203,7 @@ export function createSendService(deps: SendServiceDeps) {
         };
       }
 
-      const messageId = deps.messages.upsert({
+      const messageId = await deps.messages.upsert({
         ...base,
         status: "sending",
         blockReason: null,
@@ -208,19 +212,19 @@ export function createSendService(deps: SendServiceDeps) {
       try {
         const sent = await deps.provider.send(email);
 
-        deps.messages.markSent(messageId, {
+        await deps.messages.markSent(messageId, {
           gmailMessageId: sent.id,
           gmailThreadId: sent.threadId || email.threadId,
           sentAt: now(),
         });
 
         for (const address of verdict.recipients) {
-          if (deps.contacts.findByEmail(address)) {
-            deps.contacts.touchLastContacted(address, at);
+          if (await deps.contacts.findByEmail(address)) {
+            await deps.contacts.touchLastContacted(address, at);
           }
         }
 
-        deps.audit.record({
+        await deps.audit.record({
           actor: "system",
           action: "message.sent",
           subjectId: messageId,
@@ -246,8 +250,8 @@ export function createSendService(deps: SendServiceDeps) {
         };
       } catch (error) {
         const reason = error instanceof Error ? error.message : "unknown error";
-        deps.messages.markHeld(messageId, "failed", reason);
-        deps.audit.record({
+        await deps.messages.markHeld(messageId, "failed", reason);
+        await deps.audit.record({
           actor: "system",
           action: "message.failed",
           subjectId: messageId,

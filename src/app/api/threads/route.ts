@@ -40,7 +40,7 @@ export async function GET(request: Request): Promise<Response> {
     const query = url.searchParams.get("q") ?? undefined;
 
     const container = getContainer();
-    const provider = getMailProvider(container);
+    const provider = await getMailProvider(container);
     const messages = await provider.listMessages({
       maxResults: size,
       ...(query ? { q: query } : {}),

@@ -64,8 +64,8 @@ export interface DraftsServiceDeps {
 export function createDraftsService(deps: DraftsServiceDeps) {
   const now = deps.now ?? (() => new Date());
 
-  function loadDraft(id: string): MessageRecord {
-    const message = deps.messages.findById(id);
+  async function loadDraft(id: string): Promise<MessageRecord> {
+    const message = await deps.messages.findById(id);
     if (!message) throw new Error(`draft not found: ${id}`);
     if (message.status !== "draft" && message.status !== "blocked") {
       throw new Error(`message ${id} is not awaiting review`);
@@ -86,13 +86,16 @@ export function createDraftsService(deps: DraftsServiceDeps) {
 
   return {
     /** Every message waiting for a decision, newest first. */
-    list(): DraftSummary[] {
-      const drafts = deps.drafts.list(100);
-      const summaries: DraftSummary[] = [];
+    async list(): Promise<DraftSummary[]> {
+      const drafts = await deps.drafts.list(100);
+      const messages = await Promise.all(
+        drafts.map((draft) => deps.messages.findById(draft.messageId)),
+      );
 
-      for (const draft of drafts) {
-        const message = deps.messages.findById(draft.messageId);
-        if (!message) continue;
+      const summaries: DraftSummary[] = [];
+      drafts.forEach((draft, index) => {
+        const message = messages[index];
+        if (!message) return;
 
         summaries.push({
           id: message.id,
@@ -104,7 +107,7 @@ export function createDraftsService(deps: DraftsServiceDeps) {
           createdAt: message.createdAt,
           gmailDraftId: message.gmailDraftId,
         });
-      }
+      });
 
       return summaries;
     },
@@ -115,8 +118,8 @@ export function createDraftsService(deps: DraftsServiceDeps) {
      * The message keeps its draft status: editing is not approval, and the
      * policy engine gets to see the edited text before anything leaves.
      */
-    edit(id: string, change: { subject?: string; body?: string }) {
-      const message = loadDraft(id);
+    async edit(id: string, change: { subject?: string; body?: string }) {
+      const message = await loadDraft(id);
 
       const subject = change.subject?.trim();
       const body = change.body?.trim();
@@ -128,12 +131,12 @@ export function createDraftsService(deps: DraftsServiceDeps) {
         throw new Error("a body is required");
       }
 
-      deps.messages.updateContent(message.id, {
+      await deps.messages.updateContent(message.id, {
         subject: subject ?? message.subject,
         body: body ?? message.body,
       });
 
-      deps.audit.record({
+      await deps.audit.record({
         actor: "user",
         action: "draft.edited",
         subjectId: message.id,
@@ -154,7 +157,7 @@ export function createDraftsService(deps: DraftsServiceDeps) {
      * other rule — the allowlist, the caps, the content scan — still applies.
      */
     async approve(id: string): Promise<ApproveOutcome> {
-      const message = loadDraft(id);
+      const message = await loadDraft(id);
       const at = now();
       const since = new Date(at.getFullYear(), at.getMonth(), at.getDate());
       const email = toEmail(message);
@@ -165,20 +168,21 @@ export function createDraftsService(deps: DraftsServiceDeps) {
         ...(email.bcc ?? []),
       ]);
 
+      const allowlistedContacts = await deps.contacts.list({
+        allowlistedOnly: true,
+      });
       const allowRules = [
-        ...deps.allowlist.activeRules(),
-        ...deps.contacts
-          .list({ allowlistedOnly: true })
-          .map((contact) => ({
-            pattern: contact.email,
-            mode: "exact" as const,
-          })),
+        ...(await deps.allowlist.activeRules()),
+        ...allowlistedContacts.map((contact) => ({
+          pattern: contact.email,
+          mode: "exact" as const,
+        })),
       ];
 
       const sentToRecipientToday: Record<string, number> = {};
       for (const address of valid) {
         sentToRecipientToday[address] =
-          deps.messages.countSentToRecipientSince(
+          await deps.messages.countSentToRecipientSince(
             deps.accountId,
             address,
             since,
@@ -193,9 +197,9 @@ export function createDraftsService(deps: DraftsServiceDeps) {
           dailyCap: deps.config.limits.dailyEmails,
           perRecipientCap: deps.config.limits.perRecipientPerDay,
           allowlist: allowRules,
-          sentToday: deps.messages.countSentSince(deps.accountId, since),
+          sentToday: await deps.messages.countSentSince(deps.accountId, since),
           sentToRecipientToday,
-          usedIdempotencyKeys: deps.messages.sentKeysSince(
+          usedIdempotencyKeys: await deps.messages.sentKeysSince(
             deps.accountId,
             since,
           ),
@@ -210,7 +214,7 @@ export function createDraftsService(deps: DraftsServiceDeps) {
       );
 
       if (verdict.decision !== "send") {
-        deps.audit.record({
+        await deps.audit.record({
           actor: "user",
           action: "draft.approval_blocked",
           subjectId: message.id,
@@ -232,16 +236,16 @@ export function createDraftsService(deps: DraftsServiceDeps) {
       try {
         const sent = await deps.provider.send(email);
 
-        deps.messages.markSent(message.id, {
+        await deps.messages.markSent(message.id, {
           gmailMessageId: sent.id,
           gmailThreadId: sent.threadId,
           sentAt: at,
         });
 
-        const draft = deps.drafts.findByMessageId(message.id);
-        if (draft) deps.drafts.delete(draft.id);
+        const draft = await deps.drafts.findByMessageId(message.id);
+        if (draft) await deps.drafts.delete(draft.id);
 
-        deps.audit.record({
+        await deps.audit.record({
           actor: "user",
           action: "draft.approved",
           subjectId: message.id,
@@ -271,8 +275,8 @@ export function createDraftsService(deps: DraftsServiceDeps) {
           : error instanceof MailConfigError
             ? "gmail_api_disabled"
             : "send_failed";
-        deps.messages.markHeld(message.id, "draft", code);
-        deps.audit.record({
+        await deps.messages.markHeld(message.id, "draft", code);
+        await deps.audit.record({
           actor: "user",
           action: "draft.approval_failed",
           subjectId: message.id,
@@ -283,15 +287,15 @@ export function createDraftsService(deps: DraftsServiceDeps) {
     },
 
     /** Drops the draft. The message row is kept with a `discarded` status. */
-    discard(id: string): void {
-      const message = loadDraft(id);
+    async discard(id: string): Promise<void> {
+      const message = await loadDraft(id);
 
-      deps.messages.markHeld(message.id, "discarded", "discarded by the user");
+      await deps.messages.markHeld(message.id, "discarded", "discarded by the user");
 
-      const draft = deps.drafts.findByMessageId(message.id);
-      if (draft) deps.drafts.delete(draft.id);
+      const draft = await deps.drafts.findByMessageId(message.id);
+      if (draft) await deps.drafts.delete(draft.id);
 
-      deps.audit.record({
+      await deps.audit.record({
         actor: "user",
         action: "draft.discarded",
         subjectId: message.id,
@@ -307,13 +311,13 @@ export function createDraftsService(deps: DraftsServiceDeps) {
      * staging area, not the outbox.
      */
     async pushToGmail(id: string): Promise<{ gmailDraftId: string }> {
-      const message = loadDraft(id);
+      const message = await loadDraft(id);
       const email = toEmail(message);
 
       const result = await deps.provider.createDraft(email);
-      deps.messages.markDraftPushed(message.id, result.draftId);
+      await deps.messages.markDraftPushed(message.id, result.draftId);
 
-      deps.audit.record({
+      await deps.audit.record({
         actor: "user",
         action: "draft.pushed_to_gmail",
         subjectId: message.id,

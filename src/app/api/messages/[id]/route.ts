@@ -24,7 +24,7 @@ export async function PATCH(
     const { id } = await context.params;
     const body = editSchema.parse(await readJson(request));
 
-    getDraftsService().edit(id, body);
+    await (await getDraftsService()).edit(id, body);
     return Response.json({ messageId: id });
   } catch (error) {
     return handleRouteError(error, "editing draft failed");

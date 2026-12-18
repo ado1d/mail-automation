@@ -11,7 +11,7 @@ export async function GET(): Promise<Response> {
   try {
     const { savedPrompts } = getContainer();
     return Response.json({
-      prompts: savedPrompts.list().map((prompt) => ({
+      prompts: (await savedPrompts.list()).map((prompt) => ({
         id: prompt.id,
         name: prompt.name,
         promptText: prompt.promptText,
@@ -31,14 +31,14 @@ export async function POST(request: Request): Promise<Response> {
     const body = savePromptSchema.parse(await readJson(request));
     const { savedPrompts } = getContainer();
 
-    const id = savedPrompts.upsert({
+    const id = await savedPrompts.upsert({
       id: randomUUID(),
       name: body.name,
       promptText: body.promptText,
       defaults: body.defaults,
     });
 
-    const saved = savedPrompts.get(id);
+    const saved = await savedPrompts.get(id);
     return Response.json({ prompt: saved }, { status: 201 });
   } catch (error) {
     return handleRouteError(error, "saving prompt failed");

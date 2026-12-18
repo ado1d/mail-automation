@@ -1,36 +1,44 @@
 import { eq } from "drizzle-orm";
-import type { Db } from "../db/client";
-import { settings } from "../db/schema";
+import type { RepoContext } from "../db/context";
+import { all, run, queryDb } from "../db/context";
 
 /**
  * JSON-valued key/value settings. Reads never throw on corrupt data — they
  * fall back, because a bad settings row must not take the app down.
  */
-export function createSettingsRepo(db: Db) {
+export function createSettingsRepo(ctx: RepoContext) {
+  const db = queryDb(ctx);
+  const settings = ctx.schema.settings;
+
   return {
-    get<T>(key: string, fallback: T): T {
-      const row = db
-        .select({ value: settings.value })
-        .from(settings)
-        .where(eq(settings.key, key))
-        .get();
+    async get<T>(key: string, fallback: T): Promise<T> {
+      const rows = await all<{ value: string }>(
+        ctx,
+        db.select({ value: settings.value }).from(settings).where(eq(settings.key, key)),
+      );
+      const row = rows[0];
       return row ? parseOr(row.value, fallback) : fallback;
     },
 
-    set(key: string, value: unknown): void {
+    async set(key: string, value: unknown): Promise<void> {
       const now = new Date();
       const serialised = JSON.stringify(value);
-      db.insert(settings)
-        .values({ key, value: serialised, updatedAt: now })
-        .onConflictDoUpdate({
-          target: settings.key,
-          set: { value: serialised, updatedAt: now },
-        })
-        .run();
+      await run(
+        ctx,
+        db.insert(settings)
+          .values({ key, value: serialised, updatedAt: now })
+          .onConflictDoUpdate({
+            target: settings.key,
+            set: { value: serialised, updatedAt: now },
+          }),
+      );
     },
 
-    all(): Record<string, unknown> {
-      const rows = db.select().from(settings).all();
+    async all(): Promise<Record<string, unknown>> {
+      const rows = await all<{ key: string; value: string }>(
+        ctx,
+        db.select().from(settings),
+      );
       const result: Record<string, unknown> = {};
       for (const row of rows) {
         const parsed = tryParse(row.value);

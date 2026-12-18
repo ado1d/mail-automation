@@ -39,7 +39,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const tokens = await exchangeCode({ ...config.google, code });
     const email = await fetchUserEmail(tokens.accessToken);
 
-    const existing = accounts.findByEmail(email);
+    const existing = await accounts.findByEmail(email);
     accounts.upsert({
       id: existing?.id ?? randomUUID(),
       email,

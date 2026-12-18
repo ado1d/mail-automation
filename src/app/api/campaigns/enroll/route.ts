@@ -27,7 +27,7 @@ export async function POST(request: Request): Promise<Response> {
     if (!limit.allowed) return rateLimitResponse(limit);
 
     const input = enrollSchema.parse(await readJson(request));
-    const enrollmentId = getCampaignService().enroll(input);
+    const enrollmentId = await (await getCampaignService()).enroll(input);
 
     return Response.json({ enrollmentId }, { status: 201 });
   } catch (error) {

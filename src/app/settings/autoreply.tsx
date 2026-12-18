@@ -11,10 +11,9 @@ import { AutoReplyControls } from "./controls";
 export async function AutoReply() {
   await connection();
 
-  const settings = getSettingsService().get();
-  const connected = getContainer()
-    .accounts.list()
-    .some((account) => account.status === "connected");
+  const settings = await getSettingsService().get();
+  const accounts = await getContainer().accounts.list();
+  const connected = accounts.some((account) => account.status === "connected");
 
   return (
     <AutoReplyControls

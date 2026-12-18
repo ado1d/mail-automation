@@ -37,7 +37,7 @@ export async function GET(request: Request): Promise<Response> {
     const allowlistedOnly = url.searchParams.get("allowlisted") === "1";
 
     const { contacts } = getContainer();
-    const records = contacts.list({ allowlistedOnly });
+    const records = await contacts.list({ allowlistedOnly });
 
     return Response.json({
       contacts: records.map((contact) => ({
@@ -70,7 +70,7 @@ export async function POST(request: Request): Promise<Response> {
       notes: body.notes ?? null,
     });
 
-    const saved = contacts.findByEmail(body.email);
+    const saved = await contacts.findByEmail(body.email);
 
     return Response.json(
       {

@@ -42,9 +42,9 @@ export function createSettingsService(deps: SettingsServiceDeps) {
     };
   }
 
-  function get(): AppSettings {
+  async function get(): Promise<AppSettings> {
     const base = defaults();
-    const stored = deps.settings.get<Partial<AppSettings>>(SETTINGS_KEY, {});
+    const stored = await deps.settings.get<Partial<AppSettings>>(SETTINGS_KEY, {});
 
     return {
       autoReplyEnabled: pick(stored.autoReplyEnabled, base.autoReplyEnabled),
@@ -65,9 +65,9 @@ export function createSettingsService(deps: SettingsServiceDeps) {
     };
   }
 
-  function update(patch: Partial<AppSettings>): AppSettings {
-    const next = { ...get(), ...patch };
-    deps.settings.set(SETTINGS_KEY, next);
+  async function update(patch: Partial<AppSettings>): Promise<AppSettings> {
+    const next = { ...(await get()), ...patch };
+    await deps.settings.set(SETTINGS_KEY, next);
     return next;
   }
 

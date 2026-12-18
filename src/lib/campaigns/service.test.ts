@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDatabase, type DatabaseHandle } from "../db/client";
+import { sqliteContext } from "../db/context";
 import { createJobsRepo } from "../repos/jobs";
 import { createCampaignsRepo } from "../repos/campaigns";
 import { createContactsRepo } from "../repos/contacts";
@@ -62,10 +63,10 @@ beforeEach(() => {
 const NOW = new Date(Date.now() + 60 * 60 * 1000);
 
 function build(overrides: { send?: SendService } = {}) {
-  const jobs = createJobsRepo(handle.db);
-  const campaigns = createCampaignsRepo(handle.db);
-  const contacts = createContactsRepo(handle.db);
-  const audit = createAuditRepo(handle.db);
+  const jobs = createJobsRepo(sqliteContext(handle.db));
+  const campaigns = createCampaignsRepo(sqliteContext(handle.db));
+  const contacts = createContactsRepo(sqliteContext(handle.db));
+  const audit = createAuditRepo(sqliteContext(handle.db));
   const writer = writerFake();
   const send = (overrides.send ?? sendFake()) as SendService & {
     send: ReturnType<typeof sendFake>["send"];
@@ -86,10 +87,10 @@ function build(overrides: { send?: SendService } = {}) {
 }
 
 describe("campaign service", () => {
-  it("does not need a model to plan a campaign", () => {
-    const jobs = createJobsRepo(handle.db);
-    const campaigns = createCampaignsRepo(handle.db);
-    const contacts = createContactsRepo(handle.db);
+  it("does not need a model to plan a campaign", async () => {
+    const jobs = createJobsRepo(sqliteContext(handle.db));
+    const campaigns = createCampaignsRepo(sqliteContext(handle.db));
+    const contacts = createContactsRepo(sqliteContext(handle.db));
 
     // No writer at all: planning a sequence needs no model, so a missing
     // API key must not stop the operator from setting one up.
@@ -99,24 +100,24 @@ describe("campaign service", () => {
       contacts,
       jobs,
       send: () => sendFake(),
-      audit: createAuditRepo(handle.db),
+      audit: createAuditRepo(sqliteContext(handle.db)),
       now: () => NOW,
     });
 
-    const id = service.create({
+    const id = await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
 
     expect(id).toBe("camp-1");
-    expect(campaigns.steps("camp-1")).toHaveLength(1);
+    expect(await campaigns.steps("camp-1")).toHaveLength(1);
   });
 
-  it("creates a campaign with its steps", () => {
+  it("creates a campaign with its steps", async () => {
     const { service, campaigns } = build();
 
-    const id = service.create({
+    const id = await service.create({
       id: "camp-1",
       name: "October",
       steps: [
@@ -126,101 +127,101 @@ describe("campaign service", () => {
     });
 
     expect(id).toBe("camp-1");
-    expect(campaigns.steps("camp-1")).toHaveLength(2);
+    expect(await campaigns.steps("camp-1")).toHaveLength(2);
   });
 
-  it("records the campaign in the audit trail", () => {
+  it("records the campaign in the audit trail", async () => {
     const { service, audit } = build();
 
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
 
     expect(
-      audit.recent(10).some((entry) => entry.action === "campaign.created"),
+      (await audit.recent(10)).some((entry) => entry.action === "campaign.created"),
     ).toBe(true);
   });
 
-  it("enrols a contact", () => {
+  it("enrols a contact", async () => {
     const { service, campaigns, contacts } = build();
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
-    contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
+    await contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
 
-    service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
+    await service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
 
-    expect(campaigns.enrollment("camp-1", "c1")?.state).toBe("active");
+    expect((await campaigns.enrollment("camp-1", "c1"))?.state).toBe("active");
   });
 
-  it("refuses to enrol into a campaign that does not exist", () => {
+  it("refuses to enrol into a campaign that does not exist", async () => {
     const { service } = build();
 
-    expect(() =>
+    await expect(
       service.enroll({ id: "e1", campaignId: "nope", contactId: "c1" }),
-    ).toThrow(/no such campaign/);
+    ).rejects.toThrow(/no such campaign/);
   });
 
-  it("refuses to enrol a contact that does not exist", () => {
+  it("refuses to enrol a contact that does not exist", async () => {
     const { service } = build();
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
 
-    expect(() =>
+    await expect(
       service.enroll({ id: "e1", campaignId: "camp-1", contactId: "nope" }),
-    ).toThrow(/no such contact/);
+    ).rejects.toThrow(/no such contact/);
   });
 
-  it("queues a job for every due enrolment", () => {
+  it("queues a job for every due enrolment", async () => {
     const { service, jobs, contacts } = build();
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
-    contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
-    service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
+    await contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
+    await service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
 
-    const queued = service.queueDue();
+    const queued = await service.queueDue();
 
     expect(queued).toBe(1);
-    expect(jobs.get(campaignStepJobId("camp-1", "c1"))?.kind).toBe(
+    expect((await jobs.get(campaignStepJobId("camp-1", "c1")))?.kind).toBe(
       "campaign.step",
     );
   });
 
-  it("does not queue a job twice for the same enrolment", () => {
+  it("does not queue a job twice for the same enrolment", async () => {
     const { service, jobs, contacts } = build();
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
-    contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
-    service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
+    await contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
+    await service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
 
-    service.queueDue();
-    service.queueDue();
+    await service.queueDue();
+    await service.queueDue();
 
-    expect(jobs.list()).toHaveLength(1);
+    expect(await jobs.list()).toHaveLength(1);
   });
 
   it("sends a step and reports it as sent", async () => {
     const { service, contacts, send } = build();
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
-    contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
-    service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
+    await contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
+    await service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
 
     const outcome = await service.runNow({
       campaignId: "camp-1",
@@ -234,13 +235,13 @@ describe("campaign service", () => {
 
   it("reports a held step as held rather than sent", async () => {
     const { service, contacts } = build({ send: sendFake("draft") });
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
-    contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
-    service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
+    await contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
+    await service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
 
     const outcome = await service.runNow({
       campaignId: "camp-1",
@@ -253,7 +254,7 @@ describe("campaign service", () => {
 
   it("moves the enrolment on after the step is sent", async () => {
     const { service, campaigns, contacts } = build();
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [
@@ -261,12 +262,12 @@ describe("campaign service", () => {
         { id: "s2", stepNo: 2, delayHours: 24, template: "Second" },
       ],
     });
-    contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
-    service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
+    await contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
+    await service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
 
     await service.runNow({ campaignId: "camp-1", contactId: "c1" });
 
-    const enrollment = campaigns.enrollment("camp-1", "c1");
+    const enrollment = await campaigns.enrollment("camp-1", "c1");
     expect(enrollment?.nextRunAt.getTime()).toBe(
       NOW.getTime() + 24 * 60 * 60 * 1000,
     );
@@ -274,14 +275,14 @@ describe("campaign service", () => {
 
   it("skips a contact who unsubscribed", async () => {
     const { service, contacts, send } = build();
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
-    contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
-    service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
-    service.unsubscribe("camp-1", "c1");
+    await contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
+    await service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
+    await service.unsubscribe("camp-1", "c1");
 
     const outcome = await service.runNow({
       campaignId: "camp-1",
@@ -294,14 +295,14 @@ describe("campaign service", () => {
 
   it("skips a paused campaign", async () => {
     const { service, campaigns, contacts, send } = build();
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
-    campaigns.setStatus("camp-1", "paused");
-    contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
-    service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
+    await campaigns.setStatus("camp-1", "paused");
+    await contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
+    await service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
 
     const outcome = await service.runNow({
       campaignId: "camp-1",
@@ -314,12 +315,12 @@ describe("campaign service", () => {
 
   it("skips a contact who is not enrolled", async () => {
     const { service, contacts, send } = build();
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
-    contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
+    await contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
 
     const outcome = await service.runNow({
       campaignId: "camp-1",
@@ -330,18 +331,18 @@ describe("campaign service", () => {
     expect(send.send).not.toHaveBeenCalled();
   });
 
-  it("keeps an unsubscribed contact unsubscribed", () => {
+  it("keeps an unsubscribed contact unsubscribed", async () => {
     const { service, campaigns, contacts } = build();
-    service.create({
+    await service.create({
       id: "camp-1",
       name: "October",
       steps: [{ id: "s1", stepNo: 1, template: "First" }],
     });
-    contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
-    service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
+    await contacts.upsert({ id: "c1", email: "sam@acme.com", name: "Sam" });
+    await service.enroll({ id: "e1", campaignId: "camp-1", contactId: "c1" });
 
-    service.unsubscribe("camp-1", "c1");
+    await service.unsubscribe("camp-1", "c1");
 
-    expect(campaigns.isUnsubscribed("camp-1", "c1")).toBe(true);
+    expect(await campaigns.isUnsubscribed("camp-1", "c1")).toBe(true);
   });
 });

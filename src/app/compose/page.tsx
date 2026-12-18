@@ -43,7 +43,7 @@ async function ComposerData() {
   }> = [];
 
   try {
-    const provider = getMailProvider(getContainer());
+    const provider = await getMailProvider(getContainer());
     const messages = await provider.listMessages({ maxResults: 40 });
 
     const byThread = new Map<
@@ -88,13 +88,13 @@ async function ComposerData() {
     <Composer
       aiConfigured={config.ai.configured}
       maxVariations={3}
-      templates={savedPrompts.list().map((prompt) => ({
+      templates={(await savedPrompts.list()).map((prompt) => ({
         id: prompt.id,
         name: prompt.name,
         promptText: prompt.promptText,
         defaults: prompt.defaults,
       }))}
-      contacts={contacts.list().map((contact) => ({
+      contacts={(await contacts.list()).map((contact) => ({
         id: contact.id,
         email: contact.email,
         name: contact.name,

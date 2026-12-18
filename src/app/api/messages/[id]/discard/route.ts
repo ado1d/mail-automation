@@ -17,7 +17,7 @@ export async function POST(
 
   try {
     const { id } = await context.params;
-    getDraftsService().discard(id);
+    await (await getDraftsService()).discard(id);
 
     return Response.json({ messageId: id, discarded: true });
   } catch (error) {

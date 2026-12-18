@@ -120,6 +120,7 @@ If you change it, update `GOOGLE_REDIRECT_URI` and the Google client together.
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
 | `npm run verify` | typecheck + lint + tests |
+| `PG_TEST_URL=... npm test` | Also run the PostgreSQL repository integration tests (needs a disposable DB with the baseline schema) |
 | `npm run db:generate` | Generate a Drizzle migration from the schema |
 
 The browser suite reads `/api/health` first, so it asserts against whatever your
@@ -193,9 +194,22 @@ with a rollback; see `docs/neon-postgres.md`. The cutover phase switches
 `DATABASE_URL` to Neon and retires the SQLite fallback; until then the app can
 run on SQLite.
 
-PR2a adds the `pg`/Pool + node-postgres client and keeps the runtime on SQLite;
-async repository wiring lands in PR2b. Leave `DATABASE_URL` unset until then
-(the container reports a clear error if it is set).
+PR2a added the `pg`/Pool + node-postgres client and kept the runtime on
+SQLite. PR2b converted the repositories and services to async behind a
+`RepoContext` (`sqliteContext`/`postgresContext`), so each repository runs
+against the active dialect; the app runtime is still SQLite.
+
+The repository suite runs against an in-memory SQLite database. Seven
+PostgreSQL integration tests in `src/lib/repos/pg.integration.test.ts` run only
+when `PG_TEST_URL` points at a disposable database with the baseline schema,
+and clean up every row they create:
+
+```sh
+PG_TEST_URL='postgresql://user:password@host.../neondb?sslmode=require' npm test
+```
+
+Leave `DATABASE_URL` unset until the cutover phase (the container reports a
+clear error if it is set).
 
 ### The layering rule
 

@@ -37,7 +37,7 @@ export async function GET(request: Request): Promise<Response> {
     const { campaigns } = getContainer();
 
     return Response.json({
-      campaigns: campaigns.list().map((campaign) => ({
+      campaigns: (await campaigns.list()).map((campaign) => ({
         ...campaign,
         steps: campaigns.steps(campaign.id),
         enrollments: campaigns.enrollments(campaign.id),
@@ -61,7 +61,7 @@ export async function POST(request: Request): Promise<Response> {
     if (!limit.allowed) return rateLimitResponse(limit);
 
     const input = createSchema.parse(await readJson(request));
-    const campaignId = getCampaignService().create(input);
+    const campaignId = await (await getCampaignService()).create(input);
 
     return Response.json({ campaignId }, { status: 201 });
   } catch (error) {
