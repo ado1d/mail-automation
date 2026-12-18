@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { connection } from "next/server";
 import { getContainer, getSendService } from "@/lib/container";
-import { handleRouteError, readJson } from "@/lib/api/respond";
+import { handleRouteError, readJsonLimited } from "@/lib/api/respond";
 import { attachmentRequestSchema } from "@/lib/compose/request";
 import { decodeAttachments } from "@/lib/mail/attachments";
 import {
@@ -10,6 +10,12 @@ import {
   requestKey,
 } from "@/lib/api/rate-limit";
 import { createBatchService } from "@/lib/documents/batch";
+
+const MAX_BATCH_RECIPIENTS = 500;
+// The composer allows 10 MiB of decoded attachments; base64 expands them by
+// ~4/3 (~14 MB) plus JSON overhead, so the raw body ceiling must sit above
+// that. decodeAttachments still enforces the 10 MiB decoded limit.
+const MAX_BATCH_BYTES = 15_000_000;
 
 const batchSchema = z.object({
   subject: z.string().trim().min(1, "a subject is required"),
@@ -22,7 +28,11 @@ const batchSchema = z.object({
         note: z.string().trim().default(""),
       }),
     )
-    .min(1, "there is nobody to send to"),
+    .min(1, "there is nobody to send to")
+    .max(
+      MAX_BATCH_RECIPIENTS,
+      `Too many recipients for one request (max ${MAX_BATCH_RECIPIENTS}). Split the list and send the rest in another batch.`,
+    ),
   /** Files every recipient receives, e.g. the resume the document mentions. */
   attachments: attachmentRequestSchema.optional(),
   /** The operator ticked the confirmation box. */
@@ -46,7 +56,9 @@ export async function POST(request: Request): Promise<Response> {
     );
     if (!limit.allowed) return rateLimitResponse(limit);
 
-    const body = batchSchema.parse(await readJson(request));
+    const body = batchSchema.parse(
+      await readJsonLimited(request, MAX_BATCH_BYTES),
+    );
     const container = getContainer();
 
     const service = createBatchService({
