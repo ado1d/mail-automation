@@ -6,6 +6,9 @@ import { createLogger } from "../logging/logger";
 
 const logger = createLogger("documents.batch");
 
+/** Review/blocked rows we will write per request before deferring the rest. */
+const MAX_ROW_WRITES = 200;
+
 export interface BatchRecipient {
   email: string;
   name: string;
@@ -37,15 +40,12 @@ export interface BatchResult {
   held: number;
   blocked: number;
   failed: number;
-  /** Recipients that were not attempted because the run cap was reached. */
-  skipped: number;
   results: BatchRecipientResult[];
 }
 
 export interface BatchServiceDeps {
   config: AppConfig;
   send: SendService;
-  now?: () => Date;
 }
 
 /**
@@ -60,8 +60,6 @@ export interface BatchServiceDeps {
  * instead of a policy reason code.
  */
 export function createBatchService(deps: BatchServiceDeps) {
-  const now = deps.now ?? (() => new Date());
-
   function personalise(body: string, recipient: BatchRecipient): string {
     const name = recipient.name.trim();
     const note = recipient.note.trim();
@@ -74,7 +72,10 @@ export function createBatchService(deps: BatchServiceDeps) {
     // A name in the document is usually better than none at all, so an
     // unresolved {{name}} falls back to the first word of the address.
     if (/\{\{[^}]*\}\}/.test(text)) {
-      text = text.replace(/\{\{\s*name\s*\}\}/gi, firstWord(name || recipient.email));
+      text = text.replace(
+        /\{\{\s*name\s*\}\}/gi,
+        firstWord(name || recipient.email),
+      );
     }
 
     if (note && !text.includes(note)) {
@@ -86,9 +87,10 @@ export function createBatchService(deps: BatchServiceDeps) {
 
   async function send(request: BatchRequest): Promise<BatchResult> {
     const results: BatchRecipientResult[] = [];
+    const recipients = dedupeRecipients(request.recipients);
 
     if (!request.confirmed) {
-      for (const recipient of request.recipients) {
+      for (const recipient of recipients) {
         results.push({
           email: recipient.email,
           outcome: "held",
@@ -96,16 +98,27 @@ export function createBatchService(deps: BatchServiceDeps) {
         });
       }
 
-      return tally(results, 0);
+      return tally(results);
     }
 
-    // One run sends at most the campaign cap. The rest wait for the next run
-    // rather than being squeezed in.
-    const cap = deps.config.limits.perCampaignRun;
-    const attempt = request.recipients.slice(0, cap);
-    const skipped = request.recipients.length - attempt.length;
+    let rowWrites = 0;
 
-    for (const recipient of attempt) {
+    // Sends are not capped here: the policy engine's daily/kill caps stop the
+    // run and defer the rest, and the operator asked for every recipient to be
+    // attempted. This budget only bounds review/blocked rows written per
+    // request, so a queue cannot be flooded with drafts by one request.
+    for (const [index, recipient] of recipients.entries()) {
+      if (rowWrites >= MAX_ROW_WRITES) {
+        for (const remaining of recipients.slice(index)) {
+          results.push({
+            email: remaining.email,
+            outcome: "held",
+            reason: `Stopped: ${MAX_ROW_WRITES} review/blocked rows already written. Send the rest in a separate batch.`,
+          });
+        }
+        break;
+      }
+
       const email: OutboundEmail = {
         to: [recipient.email],
         subject: request.subject,
@@ -119,8 +132,7 @@ export function createBatchService(deps: BatchServiceDeps) {
         const result = await deps.send.send(email, {
           source: "document",
           confirmed: true,
-          prompt: `Bulk send to ${request.recipients.length} recipients`,
-          campaignSendsThisRun: results.filter((r) => r.outcome === "sent").length,
+          prompt: `Bulk send to ${recipients.length} recipients`,
         });
 
         if (result.decision === "send") {
@@ -130,6 +142,23 @@ export function createBatchService(deps: BatchServiceDeps) {
             messageId: result.messageId,
           });
         } else if (result.decision === "draft") {
+          const codes = result.reasons.map((reason) => reason.code);
+          rowWrites += 1;
+          if (
+            codes.includes("daily_cap_reached") ||
+            codes.includes("kill_switch")
+          ) {
+            // A global cap or the kill switch would hold every remaining
+            // recipient too. Stop instead of writing a draft row per person.
+            for (const remaining of recipients.slice(index + 1)) {
+              results.push({
+                email: remaining.email,
+                outcome: "held",
+                reason: "Stopped: the daily limit or kill switch is active.",
+              });
+            }
+            break;
+          }
           results.push({
             email: recipient.email,
             outcome: "held",
@@ -143,41 +172,44 @@ export function createBatchService(deps: BatchServiceDeps) {
             messageId: result.messageId,
             reason: result.reasons.map((reason) => reason.message).join(" "),
           });
+          rowWrites += 1;
         }
       } catch (error) {
         const reason = error instanceof Error ? error.message : "unknown error";
-        logger.warn("batch recipient failed", { email: recipient.email, reason });
+        logger.warn("batch recipient failed", {
+          email: recipient.email,
+          reason,
+        });
         results.push({ email: recipient.email, outcome: "failed", reason });
       }
     }
 
-    if (skipped > 0) {
-      logger.info("batch capped", {
-        attempted: attempt.length,
-        skipped,
-        cap,
-        at: now().toISOString(),
-      });
-    }
-
-    return tally(results, skipped);
+    return tally(results);
   }
 
   return { send };
 }
 
+function dedupeRecipients(recipients: BatchRecipient[]): BatchRecipient[] {
+  const seen = new Set<string>();
+  const unique: BatchRecipient[] = [];
+  for (const recipient of recipients) {
+    const key = recipient.email.trim().toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(recipient);
+  }
+  return unique;
+}
+
 export type BatchService = ReturnType<typeof createBatchService>;
 
-function tally(
-  results: BatchRecipientResult[],
-  skipped: number,
-): BatchResult {
+function tally(results: BatchRecipientResult[]): BatchResult {
   return {
     sent: results.filter((result) => result.outcome === "sent").length,
     held: results.filter((result) => result.outcome === "held").length,
     blocked: results.filter((result) => result.outcome === "blocked").length,
     failed: results.filter((result) => result.outcome === "failed").length,
-    skipped,
     results,
   };
 }

@@ -166,7 +166,7 @@ describe("batch service", () => {
     expect(result.results[0].reason).toContain("gmail said no");
   });
 
-  it("stops at the run cap and leaves the rest for next time", async () => {
+  it("processes every recipient even when the run cap is 1", async () => {
     const send = sendFake();
     const service = createBatchService({
       config: {
@@ -179,13 +179,86 @@ describe("batch service", () => {
     const result = await service.send({
       subject: "Invoice",
       body: "Hi",
-      recipients,
+      recipients: [
+        ...recipients,
+        { email: "third@acme.com", name: "Third", note: "" },
+      ],
       confirmed: true,
     });
 
-    expect(send.send).toHaveBeenCalledTimes(1);
-    expect(result.sent).toBe(1);
-    expect(result.skipped).toBe(1);
+    expect(send.send).toHaveBeenCalledTimes(3);
+    expect(result.sent).toBe(3);
+  });
+
+  it("stops at a global cap instead of drafting every remaining recipient", async () => {
+    const send = vi.fn(async () => ({
+      messageId: "m-cap",
+      decision: "draft" as const,
+      reasons: [
+        { code: "daily_cap_reached", message: "daily limit", severity: "draft" as const },
+      ],
+      idempotencyKey: "key-cap",
+    }));
+    const service = createBatchService({
+      config,
+      send: { send } as unknown as SendService,
+    });
+
+    const result = await service.send({
+      subject: "Invoice",
+      body: "Hi",
+      recipients: [
+        ...recipients,
+        { email: "third@acme.com", name: "Third", note: "" },
+      ],
+      confirmed: true,
+    });
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.results.slice(1).every((item) => item.outcome === "held")).toBe(true);
+    expect(result.results[1].reason).toContain("Stopped");
+  });
+
+  it("defers the rest instead of writing unbounded review rows", async () => {
+    const send = sendFake("draft");
+    const service = createBatchService({ config, send });
+
+    const result = await service.send({
+      subject: "Invoice",
+      body: "Hi",
+      recipients: Array.from({ length: 500 }, (_, index) => ({
+        email: `r${index}@example.com`,
+        name: "",
+        note: "",
+      })),
+      confirmed: true,
+    });
+
+    expect(send.send).toHaveBeenCalledTimes(200);
+    expect(result.results).toHaveLength(500);
+    expect(result.results.slice(0, 200).every((item) => item.outcome === "held")).toBe(true);
+    expect(result.results.slice(200).every((item) => item.reason?.includes("separate batch"))).toBe(
+      true,
+    );
+  });
+
+  it("deduplicates recipients by address", async () => {
+    const send = sendFake();
+    const service = createBatchService({ config, send });
+
+    const result = await service.send({
+      subject: "Invoice",
+      body: "Hi",
+      recipients: [
+        { email: "sam@acme.com", name: "Sam", note: "" },
+        { email: "SAM@acme.com", name: "Sam again", note: "" },
+        ...recipients,
+      ],
+      confirmed: true,
+    });
+
+    expect(send.send).toHaveBeenCalledTimes(2);
+    expect(result.results).toHaveLength(2);
   });
 
   it("adds the recipient's note to their copy", async () => {
