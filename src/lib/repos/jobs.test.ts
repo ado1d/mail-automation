@@ -133,8 +133,21 @@ describe("jobs repo", () => {
     await repo.enqueue({ id: "j1", kind: "digest" });
     await repo.markRunning("j1");
 
+    // Age the lease past the stale threshold, as a dead process would leave it.
+    handle.raw
+      .prepare("update jobs set updated_at = ? where id = ?")
+      .run(Date.now() - 60 * 60 * 1000, "j1");
+
     expect(await repo.recoverStale()).toBe(1);
     expect((await repo.get("j1"))?.status).toBe("pending");
+  });
+
+  it("does not recover a job that is still inside its lease", async () => {
+    await repo.enqueue({ id: "j1", kind: "digest" });
+    await repo.markRunning("j1");
+
+    expect(await repo.recoverStale()).toBe(0);
+    expect((await repo.get("j1"))?.status).toBe("running");
   });
 
   it("counts jobs by status", async () => {

@@ -5,6 +5,9 @@ import { jobs, type Job } from "../db/schema";
 
 export type JobStatus = Job["status"];
 
+/** How long a running job may go before it is assumed to belong to a dead process. */
+export const STALE_JOB_MS = 10 * 60 * 1000;
+
 export interface JobInput {
   id: string;
   kind: string;
@@ -187,13 +190,21 @@ export function createJobsRepo(ctx: RepoContext) {
       return result.changes > 0;
     },
 
-    /** Puts jobs left `running` by a dead process back in the queue. */
-    async recoverStale(): Promise<number> {
+    /**
+     * Puts jobs left `running` by a dead process back in the queue.
+     *
+     * Only jobs whose lease (`updatedAt`) is older than `before` are recovered,
+     * so an actively running job is not stolen. The attempt guard still
+     * prevents a superseded worker from closing out a newer claim.
+     */
+    async recoverStale(
+      before: Date = new Date(Date.now() - STALE_JOB_MS),
+    ): Promise<number> {
       const result = await run(
         ctx,
         db.update(jobs)
           .set({ status: "pending", updatedAt: new Date() })
-          .where(eq(jobs.status, "running")),
+          .where(and(eq(jobs.status, "running"), lte(jobs.updatedAt, before))),
       );
 
       return result.changes;

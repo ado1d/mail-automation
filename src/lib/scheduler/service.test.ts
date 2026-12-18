@@ -215,6 +215,11 @@ describe("scheduler service", () => {
     await jobs.enqueue({ id: "j1", kind: "digest", payload: {}, runAt: dueAt() });
     await jobs.markRunning("j1");
 
+    // Age the lease past the stale threshold before the tick recovers it.
+    handle.raw
+      .prepare("update jobs set updated_at = ? where id = ?")
+      .run(Date.now() - 60 * 60 * 1000, "j1");
+
     const outcome = await scheduler.tick();
 
     expect(outcome.ran).toBe(1);

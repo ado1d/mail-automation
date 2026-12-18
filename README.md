@@ -186,48 +186,46 @@ drizzle-stale-all-uuid/       quarantined pre-migration PG baseline (not used)
 
 ## Database
 
-Runtime target: Neon PostgreSQL. The runtime schema is
-`src/lib/db/schema.pg.ts` and the baseline is in `drizzle-pg/`. SQLite
-(`data/mail.db`) is the one-time migration source.
+Runtime target: Neon PostgreSQL, and the runtime is PostgreSQL-only: the
+container requires `DATABASE_URL` and fails fast when it is unset. The runtime
+schema is `src/lib/db/schema.pg.ts` and the baseline is in `drizzle-pg/`.
+SQLite (`data/mail.db`) is the one-time migration source and is kept as a
+recovery point for a retention window; the runtime no longer falls back to it.
 `scripts/migrate-sqlite-to-pg.ts` validates, batches, verifies, and can dry-run
-with a rollback; see `docs/neon-postgres.md`. The cutover phase switches
-`DATABASE_URL` to Neon and retires the SQLite fallback; until then the app can
-run on SQLite.
+with a rollback; see `docs/neon-postgres.md`.
 
 PR2a added the `pg`/Pool + node-postgres client and kept the runtime on
 SQLite. PR2b converted the repositories and services to async behind a
 `RepoContext` (`sqliteContext`/`postgresContext`), so each repository runs
 against the active dialect. PR2c wires the PostgreSQL runtime: when
-`DATABASE_URL` is set, the container opens Neon with the pooled URL and builds
-every repository on `postgresContext`; when it is unset (the default), the app
-runs on SQLite at `MAIL_DB_PATH`. The choice is per process, so rolling back is
-an environment change plus a restart. The cutover phase (PR4) runs the data
-migration and flips `.env.local` to the pooled Neon URL.
+`DATABASE_URL` is set, the container opens Neon and builds every repository on
+`postgresContext`. PR4 cut over to Neon — the dry run and the live migration
+(349 rows across all 12 tables) passed verification, and `npm run verify:data`
+still passes. PR5 made the runtime PostgreSQL-only: the container now requires
+`DATABASE_URL` and fails fast instead of falling back to SQLite. The SQLite
+source (`data/mail.db`) and the pre-cutover backup in `data/backups/` are
+retained as the recovery point for a retention window; prune backups older
+than that window once you are confident. The runtime URL in use is the
+direct/unpooled Neon URL because no pooled URL was configured; production
+should point `DATABASE_URL` at the pooled URL. Rollback: deploy the previous
+release or restore the backup (the current release has no SQLite fallback).
 
-The repository suite runs against an in-memory SQLite database. Seven
+The repository suite runs against an in-memory SQLite database. Eleven
 PostgreSQL integration tests in `src/lib/repos/pg.integration.test.ts` run only
-when `PG_TEST_URL` points at a disposable database with the baseline schema,
-and clean up every row they create:
+when `PG_TEST_URL` points at a database with the baseline schema; they are
+prefix-isolated and clean up after themselves, so a disposable empty database
+is recommended for CI but a populated one works:
 
 ```sh
 PG_TEST_URL='postgresql://user:password@host.../neondb?sslmode=require' npm test
 ```
 
-Leave `DATABASE_URL` unset to stay on SQLite; set it to the pooled Neon URL
-to run on PostgreSQL.
-
 PR3 made the queue and send path safe against retries and crashes: job
 transitions carry the claim attempt, a second send with an in-flight
 idempotency key is blocked (or the stuck row is held for review), and a
-campaign enrolment writes its audit entry in the same transaction.
-
-PR4 cut over to Neon: the dry run and the live migration (349 rows across
-all 12 tables) passed verification, and the runtime now reads `DATABASE_URL`
-(Neon). The SQLite source (`data/mail.db`) and the pre-cutover backup in
-`data/backups/` are kept. The runtime URL in use is the direct/unpooled Neon
-URL because no pooled URL was configured; production should point
-`DATABASE_URL` at the pooled URL. Rollback: unset `DATABASE_URL` and restart
-to return to SQLite (`data/mail.db` is unchanged), or restore the backup.
+campaign enrolment writes its audit entry in the same transaction. PR5 added
+a 10-minute recovery lease to the job queue (`recoverStale` only re-queues
+jobs whose lease expired), so an actively running job is not stolen.
 
 ### The layering rule
 

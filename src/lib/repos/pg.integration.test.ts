@@ -169,7 +169,9 @@ describe.runIf(Boolean(PG_URL))("repositories on PostgreSQL", () => {
     await repos.campaigns.enroll({ id: `${prefix}-e1`, campaignId, contactId: `${prefix}-c1` });
 
     const due = await repos.campaigns.due(new Date(Date.now() + 60_000), 10);
-    expect(due.map((row) => row.contactId)).toEqual([`${prefix}-c1`]);
+    expect(
+      due.filter((row) => row.contactId.startsWith(prefix)).map((row) => row.contactId),
+    ).toEqual([`${prefix}-c1`]);
 
     const at = new Date();
     await repos.campaigns.advance(campaignId, `${prefix}-c1`, { stepNo: 2, delayHours: 24 }, at);
@@ -179,7 +181,11 @@ describe.runIf(Boolean(PG_URL))("repositories on PostgreSQL", () => {
 
     await repos.campaigns.unsubscribe(campaignId, `${prefix}-c1`);
     expect(await repos.campaigns.isUnsubscribed(campaignId, `${prefix}-c1`)).toBe(true);
-    expect(await repos.campaigns.due(new Date(Date.now() - 60_000), 10)).toHaveLength(0);
+    expect(
+      (await repos.campaigns.due(new Date(Date.now() - 60_000), 10)).filter(
+        (row) => row.contactId.startsWith(prefix),
+      ),
+    ).toHaveLength(0);
 
     // Advancing an unsubscribed enrolment must not clear the unsubscribed state.
     await repos.campaigns.advance(campaignId, `${prefix}-c1`, { stepNo: 3, delayHours: 1 });
@@ -284,20 +290,21 @@ describe.runIf(Boolean(PG_URL))("repositories on PostgreSQL", () => {
 
   it("writes accounts and seals the refresh token", async () => {
     const repo = accounts();
+    const email = `${prefix}@example.com`;
     await repo.upsert({
       id: `${prefix}-acc`,
-      email: "owner@gmail.com",
+      email,
       refreshToken: "1//refresh-token-value",
       scopes: "gmail.send",
     });
     expect(await repo.getRefreshToken(`${prefix}-acc`)).toBe("1//refresh-token-value");
 
-    const [row] = await repo.list();
-    expect(row?.id).toBe(`${prefix}-acc`);
-    expect(row).not.toHaveProperty("refreshToken");
+    const found = await repo.findByEmail(email);
+    expect(found?.id).toBe(`${prefix}-acc`);
+    expect(found).not.toHaveProperty("refreshToken");
 
     await repo.markRevoked(`${prefix}-acc`);
-    expect((await repo.list())[0]?.status).toBe("revoked");
+    expect((await repo.findByEmail(email))?.status).toBe("revoked");
   });
 
   it("guards job transitions with the claim attempt", async () => {
@@ -341,6 +348,23 @@ describe.runIf(Boolean(PG_URL))("repositories on PostgreSQL", () => {
     expect(
       await repo.findSendingByIdempotencyKey(`${prefix}-acc2`, `${prefix}-inflight-key`),
     ).toBeNull();
+  });
+
+  it("recovers only stale running jobs", async () => {
+    const repo = jobs();
+    await repo.enqueue({ id: `${prefix}-lease`, kind: "digest" });
+    expect(await repo.markRunning(`${prefix}-lease`)).not.toBeNull();
+
+    expect(await repo.recoverStale()).toBe(0);
+    expect((await repo.get(`${prefix}-lease`))?.status).toBe("running");
+
+    await handle.pool.query(
+      "update jobs set updated_at = now() - interval '1 hour' where id = $1",
+      [`${prefix}-lease`],
+    );
+
+    expect(await repo.recoverStale()).toBe(1);
+    expect((await repo.get(`${prefix}-lease`))?.status).toBe("pending");
   });
 
   it("writes an enrolment and its audit entry in one transaction", async () => {

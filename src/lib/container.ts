@@ -5,7 +5,6 @@ import { createComposeService, type ComposeService } from "./compose/service";
 import { getConfig, type AppConfig } from "./config";
 import {
   createPostgresDatabase,
-  createSqliteDatabase,
   getSyncDb,
   type DatabaseHandle,
   type PostgresDatabaseHandle,
@@ -66,7 +65,6 @@ export interface Container {
   dbHandle: DatabaseHandle | PostgresDatabaseHandle;
 }
 
-let sqliteHandle: DatabaseHandle | null = null;
 let postgresHandle: PostgresDatabaseHandle | null = null;
 let container: Container | null = null;
 
@@ -104,11 +102,6 @@ export function createPostgresContainer(
   return buildContainer(config, postgresContext(handle.db), handle);
 }
 
-function getSqliteHandle(config: AppConfig): DatabaseHandle {
-  if (!sqliteHandle) sqliteHandle = createSqliteDatabase(config.dbPath);
-  return sqliteHandle;
-}
-
 function getPostgresHandle(config: AppConfig): PostgresDatabaseHandle {
   if (!postgresHandle && config.databaseUrl) {
     postgresHandle = createPostgresDatabase(config.databaseUrl);
@@ -123,9 +116,14 @@ export function getContainer(): Container {
   if (!container) {
     const config = getConfig();
     setLogLevel(config.logLevel);
-    container = config.databaseUrl
-      ? createPostgresContainer(config, getPostgresHandle(config))
-      : createContainer(config, getSqliteHandle(config));
+
+    if (!config.databaseUrl) {
+      throw new Error(
+        "DATABASE_URL is not set. This app runs on PostgreSQL; SQLite is no longer a runtime fallback. Set DATABASE_URL to the Neon pooled URL. To roll back, deploy the previous release or restore the pre-cutover backup.",
+      );
+    }
+
+    container = createPostgresContainer(config, getPostgresHandle(config));
   }
   return container;
 }

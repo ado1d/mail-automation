@@ -1,14 +1,14 @@
 # Neon PostgreSQL setup
 
-This phase (PR1) delivered the PostgreSQL schema, the baseline migration, and
-the SQLite → Neon migration tooling. PR2c wires the PostgreSQL runtime: when
-`DATABASE_URL` is set the container uses Neon (pooled URL) and every
-repository runs on `postgresContext`; unset, it runs on SQLite. The data
-cutover and the default flip are PR4, so `DATABASE_URL` stays commented until
-then.
+PR1 delivered the PostgreSQL schema, the baseline migration, and the SQLite →
+Neon migration tooling. PR2c wires the PostgreSQL runtime, and PR4 cut over the
+data (349 rows across all 12 tables) with `npm run verify:data` passing. PR5
+made the runtime PostgreSQL-only: the container requires `DATABASE_URL` and no
+longer falls back to SQLite, so the app fails fast when it is unset.
 
 Keep connection strings in `.env.local` or the deployment secret manager; never
-commit them.
+commit them. The `drizzle-sqlite/` migrations remain only as the legacy fixture
+used by the migration test; the runtime does not use them.
 
 ## Prerequisites
 
@@ -111,10 +111,11 @@ Neon URL because no pooled URL was configured; production should set
 `DATABASE_URL` to the pooled URL. The SQLite source and the backup above are
 retained for rollback.
 
-Rollback: redeploy the previous SQLite release, restore the SQLite backup, and
-restore the old environment/`MAIL_TOKEN_KEY`. Writes made to Neon after cutover
-are not in the SQLite backup; reverse-migrate them or accept/document the loss
-for the window. Keep the backup and previous release for 24–72 hours.
+Rollback: redeploy the previous release (it still had the SQLite fallback) or
+restore the SQLite backup and run that release; restore the old
+environment/`MAIL_TOKEN_KEY`. Writes made to Neon after cutover are not in the
+SQLite backup; reverse-migrate them or accept/document the loss for the window.
+Keep the backup and previous release for 24–72 hours.
 
 ## 5. Verify
 
