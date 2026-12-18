@@ -221,6 +221,14 @@ transitions carry the claim attempt, a second send with an in-flight
 idempotency key is blocked (or the stuck row is held for review), and a
 campaign enrolment writes its audit entry in the same transaction.
 
+PR4 cut over to Neon: the dry run and the live migration (349 rows across
+all 12 tables) passed verification, and the runtime now reads `DATABASE_URL`
+(Neon). The SQLite source (`data/mail.db`) and the pre-cutover backup in
+`data/backups/` are kept. The runtime URL in use is the direct/unpooled Neon
+URL because no pooled URL was configured; production should point
+`DATABASE_URL` at the pooled URL. Rollback: unset `DATABASE_URL` and restart
+to return to SQLite (`data/mail.db` is unchanged), or restore the backup.
+
 ### The layering rule
 
 `app/` (thin routes) → `lib/` services → `lib/repos` → `lib/clients`. No module

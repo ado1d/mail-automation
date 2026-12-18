@@ -88,9 +88,10 @@ a live run uses the same code and commits only after verification passes. Use
 npm run migrate:data
 ```
 
-This creates `data/backups/mail-pre-pg-*.db` (`0600`), migrates from that
-backup snapshot, and commits in one transaction after verification. The backup
-is the recovery point and the migrated source.
+This created `data/backups/mail-pre-pg-2026-12-18T03-16-30-555Z.db`
+(`0600`), migrated 349 rows from that backup snapshot, and committed in one
+transaction after verification. `npm run verify:data` still passes against the
+live SQLite source. The backup is the recovery point and the migrated source.
 
 `--force` only bypasses the non-empty-target guard. It does **not** delete extra
 rows: verification still requires an exact full match, so it is only safe for a
@@ -102,10 +103,13 @@ If the process dies after `COMMIT` but before reporting success, re-run
 written. The migration takes a transaction-scoped advisory lock, so only one
 live migration runs at a time; a concurrent run fails fast with a lock error.
 
-Cutover (running the data migration and pointing the app runtime at Neon) is
-PR4. PR2c wires the PostgreSQL container, but `DATABASE_URL` stays commented
-so the running app keeps using SQLite. At cutover: set `DATABASE_URL` to the
-pooled Neon URL, restart, and confirm `/api/health` and a write land in Neon.
+Cutover (PR4) is complete: the migration above was committed and the app
+runtime was pointed at Neon with `DATABASE_URL`, then smoke-tested
+(`/api/health`, messages, campaigns, scheduler counts, and a write that landed
+in Neon and was cleaned up). The runtime URL in use is the direct/unpooled
+Neon URL because no pooled URL was configured; production should set
+`DATABASE_URL` to the pooled URL. The SQLite source and the backup above are
+retained for rollback.
 
 Rollback: redeploy the previous SQLite release, restore the SQLite backup, and
 restore the old environment/`MAIL_TOKEN_KEY`. Writes made to Neon after cutover
