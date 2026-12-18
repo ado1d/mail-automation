@@ -149,7 +149,10 @@ before and after. It does not touch the app runtime.
   emails, bodies, or connection strings. Source-validation messages include row
   primary keys, not column values.
 - A live run creates a `0600` backup and migrates from it; a dry run reads the
-  live source and rolls back, so it creates no backup.
+  live source and rolls back, so it creates no backup. On platforms with Unix
+  modes the script chmods the backup `0600`; on Windows it is kept in the
+  gitignored `data/backups/` directory and should be restricted with the file
+  ACL instead.
 - All rows are read into memory (100k per table cap). Plan RAM accordingly.
 - Run migrations as a single job/deploy step; do not auto-run them on boot.
 - The scheduler/watcher need a single leader (dedicated worker or external cron
